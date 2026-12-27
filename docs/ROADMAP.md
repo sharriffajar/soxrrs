@@ -1,6 +1,6 @@
 # Roadmap soxrrs
 
-Status per 2026-12-27. Versi rilis **`1.0.0`**.
+Status per 2026-12-27. Versi rilis **`0.1.0`**.
 
 Legenda:
 

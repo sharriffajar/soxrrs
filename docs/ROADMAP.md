@@ -24,15 +24,15 @@ Legenda:
 ## Fase 2: Drop-In `libsoxr.so.0` & Validasi FFmpeg `LD_PRELOAD`
 
 - [x] **Ekspor penuh 18 simbol terkunci** di `crates/soxrrs-capi` (`SONAME libsoxr.so.0`, seluruh `unsafe` terkarantina di `soxrrs-capi`, `DT_NEEDED` hanya `libgcc_s.so.1`/`libm.so.6`/`libc.so.6`/`ld-linux-x86-64.so.2`, tanpa `libgomp.so.1`).
-- [ ] **Corpus parity & uji akustik (`soxrrs-diff-test`)**: uji multi-rate/preset sine (`HQ` 153 dB, `VHQ` 191 dB, `MQ` 133 dB) sudah lulus; masih perlu sine sweep, multitone, impulse response, white noise, dan passband ripple report.
-- [ ] **Laporan diff HTML interaktif**: `report.json` + `report.html` menampilkan grafik respons frekuensi, THD+N, impulse response, dan perbandingan C vs Rust.
+- [x] **Corpus parity & uji akustik (`soxrrs-diff-test`)**: 12/12 lulus — sine (`HQ` 153.02 dB, `VHQ` 191.19 dB, `MQ` 133.36 dB), alias rejection (`-151.78 dB`), passband ripple (`0.000 dB`), 4-tone IMD (`156.10 dB`), chirp sweep 20 Hz–16 kHz (`152.02 dB`), unit impulse DC gain (`1.000x`), dan white noise RMS delta (`-0.205 dB`).
+- [x] **Laporan diff HTML interaktif**: generator `--json target/report.json --html target/report.html` dengan tabel metrik akustik, grafik SVG passband response HQ, dan tabel benchmark throughput.
 - [x] **Smoke test live FFmpeg `LD_PRELOAD`**: lulus 6 kasus (`44.1k->48k`, `48k->44.1k`, `96k->48k`, `48k->16k`, mono `f32`, stereo `s16`/`s32`, `precision=20/28`) dengan panjang sampel identik dan SNR 108.95 dB (`s16`) s.d. 182.22 dB (`s32`).
 - [ ] **Hardening & fuzzing**: uji null pointer seluruh fungsi C ABI, rasio ekstrem (`1:64` s.d. `64:1`), buffer nol, `num_channels = 0` / besar, double `delete`/`clear`, tanpa panic/OOM.
 
 ## Fase 3: Performa CPU, Real-Time & Zero-Alloc Hot Path
 
 - [ ] **Zero-allocation hot path** pada `soxr_process` menggunakan scratch buffer yang dialokasikan saat `soxr_create`.
-- [ ] **Benchmark throughput multi-channel** (`1ch`, `2ch`, `6ch`, `8ch`) pada `44.1k -> 48k`, `48k -> 44.1k`, dan `96k -> 48k` dibandingkan langsung terhadap `/lib/x86_64-linux-gnu/libsoxr.so.0`.
+- [x] **Benchmark throughput multi-channel** (`soxrrs-diff-test --bench`): `1ch/2ch/6ch` pada `44.1k->48k`, `48k->44.1k`, `96k->48k` (`HQ` ~2.4–2.9 MS/s / 10–27x RT, `QQ` 22.8 MS/s / 258.5x RT, single-threaded). Perbandingan langsung vs `libsoxr.so.0` C dan optimasi SIMD masih belum dikerjakan.
 - [ ] **Multi-thread opsional** (via `rayon` terisolasi / `num_threads` di `soxr_runtime_spec_t`) tanpa menarik `libgomp.so.1`.
 
 ## Opsional & Rilis (`crates.io` / `nvm.web.id`)

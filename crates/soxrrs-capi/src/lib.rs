@@ -422,36 +422,82 @@ pub unsafe extern "C" fn soxr_process(
                 .resampler
                 .process_interleaved(in_slice, ilen, out_slice, olen)
         } else if is_in_split && is_out_split {
-            let mut in_refs = Vec::with_capacity(ch);
-            let in_opt = if ibuf.is_null() {
-                None
+            // Zero-allocation fast path for up to 8 channels (covers mono, stereo, 5.1, 7.1).
+            if ch <= 8 {
+                let mut in_arr: [&[u8]; 8] = [&[]; 8];
+                let in_opt = if ibuf.is_null() {
+                    None
+                } else {
+                    let ptrs = slice::from_raw_parts(ibuf.cast::<*const u8>(), ch);
+                    for (dst_slot, &p) in in_arr.iter_mut().take(ch).zip(ptrs.iter()) {
+                        if p.is_null() && ilen > 0 {
+                            return handle.set_err_msg("null split input channel pointer");
+                        }
+                        *dst_slot = if ilen == 0 || p.is_null() {
+                            &[]
+                        } else {
+                            slice::from_raw_parts(p, ilen * in_sample_bytes)
+                        };
+                    }
+                    Some(&in_arr[..ch])
+                };
+                let mut out_arr: [&mut [u8]; 8] = [
+                    &mut [],
+                    &mut [],
+                    &mut [],
+                    &mut [],
+                    &mut [],
+                    &mut [],
+                    &mut [],
+                    &mut [],
+                ];
+                let out_len = if !obuf.is_null() && olen > 0 {
+                    let out_ptrs = slice::from_raw_parts(obuf.cast::<*mut u8>(), ch);
+                    for (dst_slot, &p) in out_arr.iter_mut().take(ch).zip(out_ptrs.iter()) {
+                        if p.is_null() {
+                            return handle.set_err_msg("null split output channel pointer");
+                        }
+                        *dst_slot = slice::from_raw_parts_mut(p, olen * out_sample_bytes);
+                    }
+                    ch
+                } else {
+                    0
+                };
+                handle
+                    .resampler
+                    .process_split(in_opt, ilen, &mut out_arr[..out_len], olen)
             } else {
-                let ptrs = slice::from_raw_parts(ibuf.cast::<*const u8>(), ch);
-                for &p in ptrs {
-                    if p.is_null() && ilen > 0 {
-                        return handle.set_err_msg("null split input channel pointer");
+                let mut in_refs = Vec::with_capacity(ch);
+                let in_opt = if ibuf.is_null() {
+                    None
+                } else {
+                    let ptrs = slice::from_raw_parts(ibuf.cast::<*const u8>(), ch);
+                    for &p in ptrs {
+                        if p.is_null() && ilen > 0 {
+                            return handle.set_err_msg("null split input channel pointer");
+                        }
+                        in_refs.push(if ilen == 0 || p.is_null() {
+                            &[]
+                        } else {
+                            slice::from_raw_parts(p, ilen * in_sample_bytes)
+                        });
                     }
-                    in_refs.push(if ilen == 0 || p.is_null() {
-                        &[]
-                    } else {
-                        slice::from_raw_parts(p, ilen * in_sample_bytes)
-                    });
-                }
-                Some(in_refs.as_slice())
-            };
-            let mut out_refs = Vec::with_capacity(ch);
-            if !obuf.is_null() && olen > 0 {
-                let out_ptrs = slice::from_raw_parts(obuf.cast::<*mut u8>(), ch);
-                for &p in out_ptrs {
-                    if p.is_null() {
-                        return handle.set_err_msg("null split output channel pointer");
+                    Some(in_refs.as_slice())
+                };
+                let mut out_refs = Vec::with_capacity(ch);
+                if !obuf.is_null() && olen > 0 {
+                    let out_ptrs = slice::from_raw_parts(obuf.cast::<*mut u8>(), ch);
+                    for &p in out_ptrs {
+                        if p.is_null() {
+                            return handle.set_err_msg("null split output channel pointer");
+                        }
+                        out_refs.push(slice::from_raw_parts_mut(p, olen * out_sample_bytes));
                     }
-                    out_refs.push(slice::from_raw_parts_mut(p, olen * out_sample_bytes));
                 }
+                handle
+                    .resampler
+                    .process_split(in_opt, ilen, &mut out_refs, olen)
             }
-            handle
-                .resampler
-                .process_split(in_opt, ilen, &mut out_refs, olen)
         } else {
             return handle.set_err_msg("mixed interleaved/split I/O not yet supported");
         };
@@ -634,5 +680,171 @@ mod tests {
         assert_eq!(rt.log2_large_dft_size, 17);
         assert_eq!(rt.coef_size_kbytes, 400);
         assert_eq!(rt.num_threads, 1);
+    }
+
+    #[test]
+    fn c_abi_null_handle_safety() {
+        unsafe {
+            assert!(!soxr_error(ptr::null()).is_null());
+            assert!(!soxr_set_error(ptr::null_mut(), ptr::null()).is_null());
+            assert!(!soxr_clear(ptr::null_mut()).is_null());
+            soxr_delete(ptr::null_mut());
+            assert_eq!(soxr_delay(ptr::null()), 0.0);
+            assert!(soxr_num_clips(ptr::null_mut()).is_null());
+            assert!(!soxr_set_io_ratio(ptr::null_mut(), 1.0, 0).is_null());
+            assert!(!soxr_set_num_channels(ptr::null_mut(), 2).is_null());
+            assert!(!soxr_process(
+                ptr::null_mut(),
+                ptr::null(),
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+            )
+            .is_null());
+            assert!(!soxr_set_input_fn(ptr::null_mut(), None, ptr::null_mut(), 0).is_null());
+            assert_eq!(soxr_output(ptr::null_mut(), ptr::null_mut(), 16), 0);
+        }
+    }
+
+    #[test]
+    fn c_abi_lazy_channels_clear_and_flush_probe() {
+        unsafe {
+            let io = soxr_io_spec(4, 4); // Float32S -> Float32S
+            let q = soxr_quality_spec(4, 0); // HQ
+            let mut err: SoxrError = ptr::null();
+            let s = soxr_create(44100.0, 48000.0, 0, &mut err, &io, &q, ptr::null());
+            assert!(!s.is_null());
+            assert!(err.is_null());
+
+            assert!(soxr_set_num_channels(s, 2).is_null());
+            let ch0_in = vec![0.25_f32; 512];
+            let ch1_in = vec![-0.25_f32; 512];
+            let in_ptrs = [ch0_in.as_ptr().cast::<u8>(), ch1_in.as_ptr().cast::<u8>()];
+            let mut ch0_out = vec![0.0_f32; 1024];
+            let mut ch1_out = vec![0.0_f32; 1024];
+            let out_ptrs = [
+                ch0_out.as_mut_ptr().cast::<u8>(),
+                ch1_out.as_mut_ptr().cast::<u8>(),
+            ];
+            let mut idone = 0usize;
+            let mut odone = 0usize;
+            assert!(soxr_process(
+                s,
+                in_ptrs.as_ptr().cast(),
+                512,
+                &mut idone,
+                out_ptrs.as_ptr().cast_mut().cast(),
+                1024,
+                &mut odone,
+            )
+            .is_null());
+            assert_eq!(idone, 512);
+            assert!(odone > 0);
+
+            // FFmpeg-style flush probe (in=NULL, ilen=0, out=NULL, olen=0)
+            assert!(soxr_process(
+                s,
+                ptr::null(),
+                0,
+                &mut idone,
+                ptr::null_mut(),
+                0,
+                &mut odone,
+            )
+            .is_null());
+
+            assert!(soxr_clear(s).is_null());
+            assert_eq!(soxr_delay(s), 0.0);
+            soxr_delete(s);
+        }
+    }
+
+    #[test]
+    fn c_abi_extreme_ratios_and_io_ratio_slew() {
+        unsafe {
+            let io = soxr_io_spec(0, 0);
+            let q = soxr_quality_spec(0, 0); // Quick for fast test
+            for (in_r, out_r) in [(1000.0, 64000.0), (64000.0, 1000.0)] {
+                let mut err: SoxrError = ptr::null();
+                let s = soxr_create(in_r, out_r, 1, &mut err, &io, &q, ptr::null());
+                assert!(!s.is_null());
+                assert!(err.is_null());
+                assert!(soxr_set_io_ratio(s, (in_r / out_r) * 1.05, 64).is_null());
+                let inp = vec![0.1_f32; 256];
+                let mut out = vec![0.0_f32; 256];
+                let mut odone = 0usize;
+                assert!(soxr_process(
+                    s,
+                    inp.as_ptr().cast(),
+                    inp.len(),
+                    ptr::null_mut(),
+                    out.as_mut_ptr().cast(),
+                    out.len(),
+                    &mut odone,
+                )
+                .is_null());
+                soxr_delete(s);
+            }
+        }
+    }
+
+    #[test]
+    fn c_abi_callback_streaming_and_oneshot() {
+        struct State {
+            data: Vec<f32>,
+            pos: usize,
+        }
+        extern "C" fn pull(state: *mut c_void, data: *mut *const c_void, len: usize) -> usize {
+            unsafe {
+                let st = &mut *(state.cast::<State>());
+                if st.pos >= st.data.len() {
+                    *data = ptr::null();
+                    return 0;
+                }
+                let take = (st.data.len() - st.pos).min(len);
+                *data = st.data[st.pos..].as_ptr().cast();
+                st.pos += take;
+                take
+            }
+        }
+
+        unsafe {
+            let io = soxr_io_spec(0, 0);
+            let q = soxr_quality_spec(0, 0);
+            let mut st = State {
+                data: vec![0.5_f32; 1024],
+                pos: 0,
+            };
+            let s = soxr_create(44100.0, 48000.0, 1, ptr::null_mut(), &io, &q, ptr::null());
+            assert!(!s.is_null());
+            assert!(soxr_set_input_fn(s, Some(pull), (&mut st as *mut State).cast(), 256).is_null());
+            let mut out = vec![0.0_f32; 2048];
+            let got = soxr_output(s, out.as_mut_ptr().cast(), out.len());
+            assert!(got > 1000 && got <= 1200, "unexpected callback output len: {got}");
+            soxr_delete(s);
+
+            let mut os_out = vec![0.0_f32; 1200];
+            let mut idone = 0usize;
+            let mut odone = 0usize;
+            let e = soxr_oneshot(
+                44100.0,
+                48000.0,
+                1,
+                st.data.as_ptr().cast(),
+                st.data.len(),
+                &mut idone,
+                os_out.as_mut_ptr().cast(),
+                os_out.len(),
+                &mut odone,
+                &io,
+                &q,
+                ptr::null(),
+            );
+            assert!(e.is_null());
+            assert_eq!(idone, st.data.len());
+            assert!(odone > 1000);
+        }
     }
 }

@@ -26,3 +26,10 @@ version = "0.1.0"
 dependencies = [
  "soxrrs-core",
 ]
+
+[[package]]
+name = "soxrrs-web"
+version = "0.1.0"
+dependencies = [
+ "soxrrs-core",
+]

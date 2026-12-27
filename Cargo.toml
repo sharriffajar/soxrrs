@@ -5,6 +5,7 @@ members = [
     "crates/soxrrs-core",
     "crates/soxrrs-capi",
     "crates/soxrrs-diff-test",
+    "crates/soxrrs-web",
 ]
 
 [workspace.package]

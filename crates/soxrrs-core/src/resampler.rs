@@ -364,12 +364,14 @@ impl Resampler {
             let mut phase = self.poly_phase;
             let is_int_downsample = den == 1;
             let ch_count = self.channels;
+            #[cfg(not(target_arch = "wasm32"))]
             let use_mt = self.runtime_spec.num_threads >= 2
                 && ch_count >= 2
                 && limit_out >= 1024
                 && !self.flushing
                 && center + right_pad < self.buf_len;
 
+            #[cfg(not(target_arch = "wasm32"))]
             if use_mt {
                 // Compute how many output frames are available with the current buffered input.
                 let mut avail = 0usize;

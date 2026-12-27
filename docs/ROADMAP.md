@@ -37,6 +37,6 @@ Legenda:
 
 ## Opsional & Rilis (`crates.io` / `nvm.web.id`)
 
-- [ ] **WASM Audio Playground (`crates/soxrrs-web`, `web/`)**: upload WAV/sweep di browser, bandingkan respons frekuensi/aliasing langsung di `https://nvm.web.id/soxrrs/studio/`.
+- [x] **WASM Audio Playground (`crates/soxrrs-web`, `web/`)**: binding zero-dependency `wasm32-unknown-unknown` (`55 KB` `.wasm`) + UI browser (`web/index.html`: sine/chirp generator, upload audio, resample `QQ..VHQ`, waveform canvas, playback Web Audio, download WAV).
 - [x] **CI GitHub Actions (`.github/workflows/ci.yml`)**: clippy `-D warnings`, workspace tests, ABI probe (`SONAME`/`libgomp`/`libstdc++`/18 simbol), corpus akustik + artifact `report.json`/`report.html`. (Publikasi biner prebuilt & `crates.io` masih menunggu rilis.)
 - [ ] **Integrasi ke ekosistem NVM**: tampilkan di `nvm.web.id/soxrrs/` dan perbarui node `swr-soxr` pada `/notes/ffmpeg-rust-rewrite-map/` dari *Partial* ke *NVM Lab Shipped [C-ABI Drop-In]*.

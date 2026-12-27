@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>soxrrs — WASM Audio Resampler Playground</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+  h1 { margin-bottom: 0.25rem; }
+  .sub { color: #94a3b8; margin-top: 0; }
+  .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 1.25rem; margin: 1rem 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.75rem; }
+  label { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.85rem; color: #cbd5e1; }
+  select, input[type="file"], button { background: #0f172a; color: #f8fafc; border: 1px solid #475569; border-radius: 8px; padding: 0.5rem 0.65rem; font-size: 0.92rem; }
+  button { cursor: pointer; background: #0284c7; border-color: #38bdf8; font-weight: 600; }
+  button.secondary { background: #334155; border-color: #475569; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .actions { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 1rem; }
+  canvas { width: 100%; height: 150px; background: #0f172a; border-radius: 8px; border: 1px solid #334155; }
+  #status { font-family: ui-monospace, monospace; font-size: 0.85rem; color: #38bdf8; margin-top: 0.75rem; }
+</style>
+</head>
+<body>
+  <h1>soxrrs WASM Studio</h1>
+  <p class="sub">Pure-Rust <code>libsoxr</code> resampler running directly in your browser (zero JS DSP, zero OpenMP).</p>
+
+  <div class="card">
+    <div class="grid">
+      <label>Source
+        <select id="srcMode">
+          <option value="sine">997 Hz Sine (44.1 kHz, 1s)</option>
+          <option value="sweep">Chirp 20 Hz–16 kHz (44.1 kHz, 1s)</option>
+          <option value="file">Upload audio file (WAV/MP3/OGG)</option>
+        </select>
+      </label>
+      <label>Target Sample Rate
+        <select id="outRate">
+          <option value="48000" selected>48000 Hz</option>
+          <option value="44100">44100 Hz</option>
+          <option value="96000">96000 Hz</option>
+          <option value="16000">16000 Hz</option>
+          <option value="22050">22050 Hz</option>
+        </select>
+      </label>
+      <label>Quality Preset
+        <select id="quality">
+          <option value="0">Quick (QQ)</option>
+          <option value="1">Low (LQ)</option>
+          <option value="2">Medium (MQ)</option>
+          <option value="3" selected>High (HQ — 20-bit)</option>
+          <option value="4">Very High (VHQ — 28-bit f64)</option>
+        </select>
+      </label>
+      <label>Audio File
+        <input id="fileInput" type="file" accept="audio/*"/>
+      </label>
+    </div>
+    <div class="actions">
+      <button id="runBtn" disabled>Loading WASM…</button>
+      <button id="playInBtn" class="secondary" disabled>Play Input</button>
+      <button id="playOutBtn" class="secondary" disabled>Play Output</button>
+      <button id="dlBtn" class="secondary" disabled>Download WAV</button>
+    </div>
+    <div id="status">Initializing soxrrs_web.wasm…</div>
+  </div>
+
+  <div class="card">
+    <canvas id="wave" width="840" height="150"></canvas>
+  </div>
+
+<script type="module">
+const statusEl = document.getElementById('status');
+const runBtn = document.getElementById('runBtn');
+const playInBtn = document.getElementById('playInBtn');
+const playOutBtn = document.getElementById('playOutBtn');
+const dlBtn = document.getElementById('dlBtn');
+const canvas = document.getElementById('wave');
+const ctx2d = canvas.getContext('2d');
+
+let wasm, memory, lastIn = null, lastOut = null;
+
+async function init() {
+  try {
+    const res = await fetch('./soxrrs_web.wasm');
+    const inst = await WebAssembly.instantiateStreaming(res, {});
+    wasm = inst.instance.exports;
+    memory = wasm.memory;
+    runBtn.disabled = false;
+    runBtn.textContent = 'Resample';
+    statusEl.textContent = 'Ready — soxrrs_web.wasm loaded.';
+  } catch (e) {
+    statusEl.textContent = 'Failed to load ./soxrrs_web.wasm: ' + e;
+  }
+}
+
+function makeTestSignal(mode) {
+  const sr = 44100, frames = 44100;
+  const data = new Float32Array(frames);
+  if (mode === 'sweep') {
+    const f0 = 20, f1 = 16000, k = (f1 - f0) / 1.0;
+    for (let i = 0; i < frames; i++) {
+      const t = i / sr;
+      data[i] = 0.7 * Math.sin(2 * Math.PI * (f0 * t + 0.5 * k * t * t));
+    }
+  } else {
+    for (let i = 0; i < frames; i++) {
+      data[i] = 0.7 * Math.sin(2 * Math.PI * 997 * i / sr);
+    }
+  }
+  return { data, sr, ch: 1, frames };
+}
+
+function drawWave(samples, color) {
+  ctx2d.clearRect(0, 0, canvas.width, canvas.height);
+  ctx2d.strokeStyle = '#334155';
+  ctx2d.beginPath();
+  ctx2d.moveTo(0, canvas.height / 2);
+  ctx2d.lineTo(canvas.width, canvas.height / 2);
+  ctx2d.stroke();
+
+  const view = Math.min(samples.length, 2000);
+  ctx2d.strokeStyle = color;
+  ctx2d.lineWidth = 2;
+  ctx2d.beginPath();
+  for (let i = 0; i < view; i++) {
+    const x = (i / (view - 1)) * canvas.width;
+    const y = canvas.height / 2 - samples[i] * (canvas.height * 0.44);
+    if (i === 0) ctx2d.moveTo(x, y); else ctx2d.lineTo(x, y);
+  }
+  ctx2d.stroke();
+}
+
+function encodeWav(interleaved, sr, ch) {
+  const frames = interleaved.length / ch;
+  const buf = new ArrayBuffer(44 + frames * ch * 2);
+  const v = new DataView(buf);
+  const writeStr = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  writeStr(0, 'RIFF'); v.setUint32(4, 36 + frames * ch * 2, true);
+  writeStr(8, 'WAVE'); writeStr(12, 'fmt '); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, ch, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr * ch * 2, true);
+  v.setUint16(32, ch * 2, true); v.setUint16(34, 16, true);
+  writeStr(36, 'data'); v.setUint32(40, frames * ch * 2, true);
+  let off = 44;
+  for (let i = 0; i < interleaved.length; i++) {
+    const s = Math.max(-1, Math.min(1, interleaved[i]));
+    v.setInt16(off, s < 0 ? s * 32768 : s * 32767, true);
+    off += 2;
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+function playBuffer(obj) {
+  const ac = new AudioContext({ sampleRate: obj.sr });
+  const ab = ac.createBuffer(obj.ch, obj.frames, obj.sr);
+  for (let c = 0; c < obj.ch; c++) {
+    const dst = ab.getChannelData(c);
+    for (let i = 0; i < obj.frames; i++) dst[i] = obj.data[i * obj.ch + c];
+  }
+  const src = ac.createBufferSource();
+  src.buffer = ab;
+  src.connect(ac.destination);
+  src.start();
+}
+
+runBtn.onclick = async () => {
+  const mode = document.getElementById('srcMode').value;
+  const outRate = Number(document.getElementById('outRate').value);
+  const quality = Number(document.getElementById('quality').value);
+  let src;
+  if (mode === 'file') {
+    const file = document.getElementById('fileInput').files[0];
+    if (!file) { statusEl.textContent = 'Select an audio file first.'; return; }
+    const ac = new AudioContext();
+    const ab = await ac.decodeAudioData(await file.arrayBuffer());
+    const ch = ab.numberOfChannels, frames = ab.length;
+    const data = new Float32Array(frames * ch);
+    for (let c = 0; c < ch; c++) {
+      const chData = ab.getChannelData(c);
+      for (let i = 0; i < frames; i++) data[i * ch + c] = chData[i];
+    }
+    src = { data, sr: ab.sampleRate, ch, frames };
+  } else {
+    src = makeTestSignal(mode);
+  }
+  lastIn = src;
+
+  const outCapFrames = Math.ceil(src.frames * outRate / src.sr) + 128;
+  const inBytes = src.data.byteLength;
+  const outBytes = outCapFrames * src.ch * 4;
+  const inPtr = wasm.soxrrs_wasm_alloc(inBytes);
+  const outPtr = wasm.soxrrs_wasm_alloc(outBytes);
+  new Float32Array(memory.buffer, inPtr, src.data.length).set(src.data);
+
+  const t0 = performance.now();
+  const odone = wasm.soxrrs_wasm_resample_f32(
+    inPtr, src.frames, src.ch, src.sr, outRate, quality, outPtr, outCapFrames
+  );
+  const dt = performance.now() - t0;
+
+  const outCopy = new Float32Array(memory.buffer, outPtr, odone * src.ch).slice();
+  wasm.soxrrs_wasm_free(inPtr, inBytes);
+  wasm.soxrrs_wasm_free(outPtr, outBytes);
+
+  lastOut = { data: outCopy, sr: outRate, ch: src.ch, frames: odone };
+  drawWave(outCopy, '#38bdf8');
+  const msps = (src.frames * src.ch) / (dt * 1e3);
+  statusEl.textContent = `Done: ${src.frames} @ ${src.sr} Hz -> ${odone} @ ${outRate} Hz (${src.ch}ch) in ${dt.toFixed(2)} ms (${msps.toFixed(2)} MS/s)`;
+  playInBtn.disabled = false;
+  playOutBtn.disabled = false;
+  dlBtn.disabled = false;
+};
+
+playInBtn.onclick = () => lastIn && playBuffer(lastIn);
+playOutBtn.onclick = () => lastOut && playBuffer(lastOut);
+dlBtn.onclick = () => {
+  if (!lastOut) return;
+  const url = URL.createObjectURL(encodeWav(lastOut.data, lastOut.sr, lastOut.ch));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `soxrrs_${lastOut.sr}hz.wav`;
+  a.click();
+  URL.revokeObjectURL(url);
+};
+
+init();
+</script>
+</body>
+</html>

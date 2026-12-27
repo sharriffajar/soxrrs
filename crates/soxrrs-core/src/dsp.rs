@@ -1,0 +1,223 @@
+//! Pure-Rust DSP primitives: Kaiser-Bessel window, windowed-sinc polyphase filter bank,
+//! and cubic Hermite interpolation for `SOXR_QQ`.
+
+use std::f64::consts::PI;
+
+/// Modified Bessel function of the first kind, order zero (`I0(x)`).
+/// Accurate to ~1e-16 across typical Kaiser beta values (0..25).
+pub fn bessel_i0(x: f64) -> f64 {
+    let ax = x.abs();
+    let half_x = 0.5 * ax;
+    let half_x_sq = half_x * half_x;
+    let mut sum = 1.0_f64;
+    let mut term = 1.0_f64;
+    for k in 1..60 {
+        term *= half_x_sq / ((k * k) as f64);
+        sum += term;
+        if term < sum * 1e-17 {
+            break;
+        }
+    }
+    sum
+}
+
+/// Kaiser window beta parameter from desired stopband attenuation in dB.
+pub fn kaiser_beta(attenuation_db: f64) -> f64 {
+    if attenuation_db > 50.0 {
+        0.1102 * (attenuation_db - 8.7)
+    } else if attenuation_db >= 21.0 {
+        0.5842 * (attenuation_db - 21.0).powf(0.4) + 0.07886 * (attenuation_db - 21.0)
+    } else {
+        0.0
+    }
+}
+
+/// Normalized sinc function: `sin(pi * x) / (pi * x)`.
+#[inline]
+pub fn sinc(x: f64) -> f64 {
+    if x.abs() < 1e-12 {
+        1.0
+    } else {
+        let px = PI * x;
+        px.sin() / px
+    }
+}
+
+/// Oversampled Kaiser-windowed sinc filter bank with cubic sub-phase interpolation.
+///
+/// For any fractional input offset `frac` in `[0, 1)`, the filter computes:
+///   `y = sum_{k = -half_len ..= half_len - 1} x[idx + k] * h(k - frac)`
+/// Wait: we index taps `t` in `0..taps` where `taps = 2 * half_len` and the sample
+/// offset relative to the center is `k = t - half_len + 1` (or symmetric `2 * half_len + 1`).
+/// Using `taps = 2 * half_len` (even):
+///   - center is between `half_len - 1` and `half_len`
+///   - sample at `t` has distance `d = (t as f64 - (half_len as f64 - 1.0)) - frac`
+///   - when `frac = 0.0`, `t = half_len - 1` has `d = 0.0` (exact input sample `idx`)!
+///
+/// With `phases = 256` (or `512`) and cubic Lagrange interpolation between 4 adjacent
+/// sub-phase entries, phase interpolation error is O(1 / phases^4) < -160 dB!
+#[derive(Debug, Clone)]
+pub struct SincFilterBank {
+    /// Total number of taps per phase (`2 * half_len`).
+    pub taps: usize,
+    /// Number of samples before center (`taps / 2`).
+    pub half_len: usize,
+    /// Number of tabulated sub-phases in `[0, 1)`.
+    pub phases: usize,
+    /// Filter bank stored as `[phase][tap]` with 3 extra guard phases for branchless cubic interp.
+    /// Actually stored as `phases + 3` rows, indexed by `(phase + 1)` with wrap-around symmetry.
+    coeffs: Vec<f64>,
+    /// True when using fast 4-point cubic interpolation (`SOXR_QQ`).
+    pub is_quick: bool,
+    /// Normalized cutoff frequency used when building the kernel.
+    pub cutoff: f64,
+}
+
+impl SincFilterBank {
+    /// Create a fast 4-point cubic interpolator (`SOXR_QQ`).
+    pub fn quick() -> Self {
+        Self {
+            taps: 4,
+            half_len: 2,
+            phases: 1,
+            coeffs: Vec::new(),
+            is_quick: true,
+            cutoff: 1.0,
+        }
+    }
+
+    /// Build a Kaiser-windowed sinc filter bank.
+    ///
+    /// - `attenuation_db`: target stopband attenuation (e.g., 108 for LQ/MQ, 132 for HQ, 175 for VHQ)
+    /// - `passband_end`: fraction of output Nyquist to preserve (e.g., 0.9137 for HQ)
+    /// - `io_ratio`: `input_rate / output_rate` (values > 1.0 mean downsampling)
+    pub fn design(attenuation_db: f64, passband_end: f64, io_ratio: f64) -> Self {
+        // Cutoff relative to input sample rate (where input Nyquist = 1.0).
+        let downsample_scale = if io_ratio > 1.0 { 1.0 / io_ratio } else { 1.0 };
+        // Place -6 dB cutoff midway between passband_end and 1.0 (stopband_begin).
+        let pb = passband_end.clamp(0.5, 0.985);
+        let transition_out = (1.0 - pb).max(0.012);
+        let cutoff_out = pb + 0.5 * transition_out;
+        let cutoff = (cutoff_out * downsample_scale).clamp(1e-4, 0.995);
+
+        // Kaiser window length formula: N ≈ (A - 7.95) / (2.285 * delta_omega)
+        // delta_omega = transition_out * downsample_scale * pi
+        let delta_omega = (transition_out * downsample_scale * PI).max(1e-4);
+        let est_taps = ((attenuation_db - 7.95) / (2.285 * delta_omega)).ceil() as usize;
+        // Clamp to sensible bounds to keep memory and CPU reasonable even for extreme ratios.
+        let half_len = est_taps.div_ceil(2).clamp(16, 512);
+        let taps = half_len * 2;
+
+        let beta = kaiser_beta(attenuation_db);
+        let i0_beta = bessel_i0(beta);
+        let phases = if attenuation_db >= 150.0 {
+            512
+        } else if attenuation_db >= 120.0 {
+            256
+        } else {
+            128
+        };
+
+        // Allocate `phases + 4` rows to cover p=-1, 0..phases, phases+1, phases+2
+        // without boundary branching during cubic interpolation.
+        let rows = phases + 4;
+        let mut coeffs = vec![0.0_f64; rows * taps];
+        let half_span = half_len as f64;
+
+        for row in 0..rows {
+            // Phase offset in [-1/phases, 1 + 2/phases)
+            let p_idx = row as isize - 1;
+            let frac = p_idx as f64 / phases as f64;
+            let row_slice = &mut coeffs[row * taps..(row + 1) * taps];
+
+            let mut sum = 0.0_f64;
+            for (t, coeff) in row_slice.iter_mut().enumerate() {
+                // Distance from fractional sample position (t = half_len - 1 is d = -frac).
+                let d = (t as f64 - (half_len as f64 - 1.0)) - frac;
+                let u = d / half_span;
+                let val = if u.abs() >= 1.0 {
+                    0.0
+                } else {
+                    let window = bessel_i0(beta * (1.0 - u * u).max(0.0).sqrt()) / i0_beta;
+                    cutoff * sinc(cutoff * d) * window
+                };
+                *coeff = val;
+                sum += val;
+            }
+
+            // Normalize DC gain of each phase to exactly 1.0 (eliminates passband gain ripple).
+            if sum.abs() > 1e-12 {
+                let inv = 1.0 / sum;
+                for coeff in row_slice.iter_mut() {
+                    *coeff *= inv;
+                }
+            }
+        }
+
+        Self {
+            taps,
+            half_len,
+            phases,
+            coeffs,
+            is_quick: false,
+            cutoff,
+        }
+    }
+
+    /// Evaluate the resampled output at `buf[center_idx + frac]`.
+    ///
+    /// Caller guarantees `center_idx >= half_len - 1` and `center_idx + half_len < buf.len()`.
+    #[inline]
+    pub fn evaluate(&self, buf: &[f64], center_idx: usize, frac: f64) -> f64 {
+        if self.is_quick {
+            // 4-point Catmull-Rom cubic interpolation.
+            let p0 = buf[center_idx - 1];
+            let p1 = buf[center_idx];
+            let p2 = buf[center_idx + 1];
+            let p3 = buf[center_idx + 2];
+            let t = frac;
+            let t2 = t * t;
+            let t3 = t2 * t;
+            return 0.5
+                * ((2.0 * p1)
+                    + (-p0 + p2) * t
+                    + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                    + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
+        }
+
+        let taps = self.taps;
+        let start = center_idx - (self.half_len - 1);
+        let x = &buf[start..start + taps];
+
+        let pf = frac * self.phases as f64;
+        let p_floor = pf.floor() as isize;
+        let alpha = pf - p_floor as f64;
+
+        // Clamp row index safely within precomputed table (rows include -1 and phases..phases+2).
+        let base_row = (p_floor.clamp(0, self.phases as isize - 1) as usize) + 1;
+        let c0 = &self.coeffs[(base_row - 1) * taps..base_row * taps];
+        let c1 = &self.coeffs[base_row * taps..(base_row + 1) * taps];
+        let c2 = &self.coeffs[(base_row + 1) * taps..(base_row + 2) * taps];
+        let c3 = &self.coeffs[(base_row + 2) * taps..(base_row + 3) * taps];
+
+        // 4-point Lagrange weights for cubic interpolation between adjacent sub-phases.
+        let a = alpha;
+        let w0 = -a * (a - 1.0) * (a - 2.0) * (1.0 / 6.0);
+        let w1 = (a + 1.0) * (a - 1.0) * (a - 2.0) * 0.5;
+        let w2 = -(a + 1.0) * a * (a - 2.0) * 0.5;
+        let w3 = (a + 1.0) * a * (a - 1.0) * (1.0 / 6.0);
+
+        let mut acc0 = 0.0_f64;
+        let mut acc1 = 0.0_f64;
+        let mut acc2 = 0.0_f64;
+        let mut acc3 = 0.0_f64;
+        for i in 0..taps {
+            let s = x[i];
+            acc0 += s * c0[i];
+            acc1 += s * c1[i];
+            acc2 += s * c2[i];
+            acc3 += s * c3[i];
+        }
+        acc0 * w0 + acc1 * w1 + acc2 * w2 + acc3 * w3
+    }
+}

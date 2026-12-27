@@ -51,8 +51,10 @@ pub struct Resampler {
     quality_spec: QualitySpec,
     runtime_spec: RuntimeSpec,
     filter: SincFilterBank,
-    /// Per-channel input history + buffered frames.
+    /// Per-channel input history + buffered frames (`f64` precision path).
     in_buf: Vec<Vec<f64>>,
+    /// Per-channel `f32` input scratch for SIMD-friendly `LQ`/`MQ`/`HQ` polyphase path.
+    in_buf_f32: Vec<Vec<f32>>,
     /// Number of valid samples currently stored in each `in_buf[ch]`.
     buf_len: usize,
     /// Pre-allocated per-channel output scratch buffer.
@@ -125,6 +127,17 @@ impl Resampler {
                 v
             })
             .collect();
+        let in_buf_f32 = if filter.has_f32 {
+            (0..num_channels)
+                .map(|_| {
+                    let mut v = vec![0.0_f32; in_cap];
+                    v.truncate(left_pad);
+                    v
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let out_scratch = (0..num_channels)
             .map(|_| vec![0.0_f64; DEFAULT_SCRATCH_FRAMES])
             .collect();
@@ -142,6 +155,7 @@ impl Resampler {
             runtime_spec,
             filter,
             in_buf,
+            in_buf_f32,
             buf_len: left_pad,
             out_scratch,
             read_pos: left_pad as f64,
@@ -161,6 +175,10 @@ impl Resampler {
     pub fn clear(&mut self) {
         let left_pad = self.left_pad();
         for ch_buf in &mut self.in_buf {
+            ch_buf.clear();
+            ch_buf.resize(left_pad, 0.0);
+        }
+        for ch_buf in &mut self.in_buf_f32 {
             ch_buf.clear();
             ch_buf.resize(left_pad, 0.0);
         }
@@ -263,6 +281,17 @@ impl Resampler {
                 v
             })
             .collect();
+        self.in_buf_f32 = if self.filter.has_f32 {
+            (0..num_channels)
+                .map(|_| {
+                    let mut v = vec![0.0_f32; cap];
+                    v.truncate(left_pad);
+                    v
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.out_scratch = (0..num_channels)
             .map(|_| vec![0.0_f64; DEFAULT_SCRATCH_FRAMES])
             .collect();
@@ -542,7 +571,119 @@ impl Resampler {
     }
 
     /// Convenience helper for processing `f32` interleaved slices directly.
+    /// Uses the SIMD-friendly 8-way unrolled `f32` polyphase fast path for `LQ`/`MQ`/`HQ`.
     pub fn process_f32(&mut self, input: Option<&[f32]>, output: &mut [f32]) -> ProcessResult {
+        if self.filter.has_f32 {
+            if let Some((step_num, den)) = self.rational {
+                let ch_count = self.channels;
+                let ilen = input.map_or(0, |s| s.len() / ch_count);
+                let olen = output.len() / ch_count;
+                let mut idone = 0usize;
+                if let Some(src) = input {
+                    if ilen > 0 {
+                        let needed = self.buf_len + ilen;
+                        for ch_buf in &mut self.in_buf_f32 {
+                            if ch_buf.len() < needed {
+                                ch_buf.resize(needed, 0.0);
+                            }
+                        }
+                        for f in 0..ilen {
+                            let base = f * ch_count;
+                            for ch in 0..ch_count {
+                                self.in_buf_f32[ch][self.buf_len + f] = src[base + ch];
+                            }
+                        }
+                        self.buf_len += ilen;
+                        self.input_frames_total += ilen as u64;
+                        idone = ilen;
+                    }
+                } else {
+                    if !self.flushing {
+                        self.flushing = true;
+                        let total_expected =
+                            (self.input_frames_total as f64 / self.io_ratio).round() as u64;
+                        self.flush_target_out = Some(total_expected.max(self.output_frames_total));
+                    }
+                    if !self.flush_padded {
+                        let extra = self.right_pad() + 8;
+                        let needed = self.buf_len + extra;
+                        for ch_buf in &mut self.in_buf_f32 {
+                            if ch_buf.len() < needed {
+                                ch_buf.resize(needed, 0.0);
+                            }
+                            for slot in &mut ch_buf[self.buf_len..self.buf_len + extra] {
+                                *slot = 0.0;
+                            }
+                        }
+                        self.buf_len += extra;
+                        self.flush_padded = true;
+                    }
+                }
+
+                let right_pad = self.right_pad();
+                let left_pad = self.left_pad();
+                let limit_out = if let Some(target) = self.flush_target_out {
+                    olen.min(target.saturating_sub(self.output_frames_total) as usize)
+                } else {
+                    olen
+                };
+                let scale = self.io_spec.scale as f32;
+                let mut center = self.poly_center;
+                let mut phase = self.poly_phase;
+                let mut odone = 0usize;
+                while odone < limit_out {
+                    if !self.flushing {
+                        if center + right_pad >= self.buf_len {
+                            break;
+                        }
+                    } else if center + right_pad >= self.buf_len {
+                        let extra = right_pad + 64;
+                        let needed = self.buf_len + extra;
+                        for ch_buf in &mut self.in_buf_f32 {
+                            if ch_buf.len() < needed {
+                                ch_buf.resize(needed, 0.0);
+                            }
+                            for slot in &mut ch_buf[self.buf_len..self.buf_len + extra] {
+                                *slot = 0.0;
+                            }
+                        }
+                        self.buf_len += extra;
+                    }
+
+                    let out_base = odone * ch_count;
+                    let p_usize = phase as usize;
+                    for ch in 0..ch_count {
+                        output[out_base + ch] =
+                            self.filter
+                                .evaluate_phase_f32(&self.in_buf_f32[ch], center, p_usize)
+                                * scale;
+                    }
+                    odone += 1;
+
+                    let next = phase + step_num;
+                    center += (next / den) as usize;
+                    phase = next % den;
+                }
+                self.poly_center = center;
+                self.poly_phase = phase;
+                self.read_pos = center as f64 + (phase as f64 / den as f64);
+                self.output_frames_total += odone as u64;
+
+                if center > left_pad {
+                    let shift = center - left_pad;
+                    let remaining = self.buf_len.saturating_sub(shift);
+                    for ch_buf in &mut self.in_buf_f32 {
+                        ch_buf.copy_within(shift..self.buf_len, 0);
+                    }
+                    self.buf_len = remaining;
+                    self.poly_center -= shift;
+                    self.read_pos = self.poly_center as f64 + (phase as f64 / den as f64);
+                }
+
+                return ProcessResult { idone, odone };
+            }
+        }
+
         let ilen = input.map_or(0, |s| s.len() / self.channels);
         let olen = output.len() / self.channels;
         let mut idone = 0usize;

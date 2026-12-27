@@ -98,10 +98,14 @@ pub struct SincFilterBank {
     /// no cubic interpolation). Otherwise stores `phases + 4` rows for branchless
     /// cubic Lagrange interpolation.
     coeffs: Vec<f64>,
+    /// Optional `f32` copy of `coeffs` for SIMD-friendly `LQ`/`MQ`/`HQ` exact polyphase evaluation.
+    coeffs_f32: Vec<f32>,
     /// True when using fast 4-point cubic interpolation (`SOXR_QQ`).
     pub is_quick: bool,
     /// True when using exact rational polyphase lookup (zero interpolation between phases).
     pub exact_polyphase: bool,
+    /// True when `coeffs_f32` is populated and safe to use for `evaluate_phase_f32`.
+    pub has_f32: bool,
     /// Normalized cutoff frequency used when building the kernel.
     pub cutoff: f64,
 }
@@ -114,8 +118,10 @@ impl SincFilterBank {
             half_len: 2,
             phases: 1,
             coeffs: Vec::new(),
+            coeffs_f32: Vec::new(),
             is_quick: true,
             exact_polyphase: false,
+            has_f32: false,
             cutoff: 1.0,
         }
     }
@@ -168,13 +174,22 @@ impl SincFilterBank {
             }
         }
 
+        let has_f32 = attenuation_db <= 140.0;
+        let coeffs_f32 = if has_f32 {
+            coeffs.iter().map(|&v| v as f32).collect()
+        } else {
+            Vec::new()
+        };
+
         Self {
             taps,
             half_len,
             phases,
             coeffs,
+            coeffs_f32,
             is_quick: false,
             exact_polyphase: true,
+            has_f32,
             cutoff,
         }
     }
@@ -252,10 +267,47 @@ impl SincFilterBank {
             half_len,
             phases,
             coeffs,
+            coeffs_f32: Vec::new(),
             is_quick: false,
             exact_polyphase: false,
+            has_f32: false,
             cutoff,
         }
+    }
+
+    /// Evaluate exact polyphase row `phase_idx` in `f32` with 8-way unrolling (SIMD-friendly).
+    #[inline]
+    pub fn evaluate_phase_f32(&self, buf: &[f32], center_idx: usize, phase_idx: usize) -> f32 {
+        let taps = self.taps;
+        let start = center_idx - (self.half_len - 1);
+        let x = &buf[start..start + taps];
+        let c = &self.coeffs_f32[phase_idx * taps..(phase_idx + 1) * taps];
+
+        let mut s0 = 0.0_f32;
+        let mut s1 = 0.0_f32;
+        let mut s2 = 0.0_f32;
+        let mut s3 = 0.0_f32;
+        let mut s4 = 0.0_f32;
+        let mut s5 = 0.0_f32;
+        let mut s6 = 0.0_f32;
+        let mut s7 = 0.0_f32;
+        let mut xi = x.chunks_exact(8);
+        let mut ci = c.chunks_exact(8);
+        for (xc, cc) in xi.by_ref().zip(ci.by_ref()) {
+            s0 += xc[0] * cc[0];
+            s1 += xc[1] * cc[1];
+            s2 += xc[2] * cc[2];
+            s3 += xc[3] * cc[3];
+            s4 += xc[4] * cc[4];
+            s5 += xc[5] * cc[5];
+            s6 += xc[6] * cc[6];
+            s7 += xc[7] * cc[7];
+        }
+        let mut sum = ((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7));
+        for (&xv, &cv) in xi.remainder().iter().zip(ci.remainder().iter()) {
+            sum += xv * cv;
+        }
+        sum
     }
 
     /// Evaluate the exact polyphase row `phase_idx` at `buf[center_idx]`.

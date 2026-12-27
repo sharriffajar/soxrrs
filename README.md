@@ -36,4 +36,4 @@ cargo run --release -p soxrrs-diff-test -- --bench --ffmpeg \
 - **ABI:** All 18 locked `soxr_*` symbols exported with `SONAME [libsoxr.so.0]`. `DT_NEEDED`: `libgcc_s.so.1`, `libm.so.6`, `libc.so.6`, `ld-linux-x86-64.so.2` (no `libgomp.so.1`, no `libstdc++`).
 - **Acoustic corpus (12/12 PASS):** HQ SNR `153.07 dB`, VHQ SNR `217.89 dB`, alias rejection `-151.78 dB`, passband ripple `0.000 dB` (`0.1–18 kHz`), 4-tone IMD `154.16 dB`, chirp sweep `152.50 dB`.
 - **Live FFmpeg `LD_PRELOAD` parity vs system `libsoxr.so.0` (6/6 PASS, exact sample counts):** `140.12 dB` (`f32 p28`), `108.95 dB` (`s16 p20`), `182.22 dB` (`s32 p28`).
-- **Single-threaded throughput (exact rational polyphase `f64` kernel):** HQ `4.4–10.8 MS/s` (`27–141x RT`, `0.23–0.32x` of C on `44.1k↔48k`), QQ `27.0 MS/s` (`0.45x` of C `libsoxr.so.0`).
+- **Single-threaded throughput (pure-Rust exact rational polyphase):** HQ **`11.9–21.1 MS/s`** (`57–270x RT`, `5.3–7.4x` faster than initial baseline), QQ **`39.9 MS/s`** (`452x RT`). VHQ keeps full `f64` precision (`217.89 dB`).

@@ -43,19 +43,48 @@ pub fn sinc(x: f64) -> f64 {
     }
 }
 
-/// Oversampled Kaiser-windowed sinc filter bank with cubic sub-phase interpolation.
+/// Compute the greatest common divisor of two positive `u64` values.
+fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
+}
+
+/// If `input_rate / output_rate` reduces to an exact rational `num / den` with
+/// `1 <= den <= max_den`, return `Some((num, den))`.
 ///
-/// For any fractional input offset `frac` in `[0, 1)`, the filter computes:
-///   `y = sum_{k = -half_len ..= half_len - 1} x[idx + k] * h(k - frac)`
-/// Wait: we index taps `t` in `0..taps` where `taps = 2 * half_len` and the sample
-/// offset relative to the center is `k = t - half_len + 1` (or symmetric `2 * half_len + 1`).
-/// Using `taps = 2 * half_len` (even):
-///   - center is between `half_len - 1` and `half_len`
-///   - sample at `t` has distance `d = (t as f64 - (half_len as f64 - 1.0)) - frac`
-///   - when `frac = 0.0`, `t = half_len - 1` has `d = 0.0` (exact input sample `idx`)!
-///
-/// With `phases = 256` (or `512`) and cubic Lagrange interpolation between 4 adjacent
-/// sub-phase entries, phase interpolation error is O(1 / phases^4) < -160 dB!
+/// Examples:
+/// - `44100 / 48000` -> `Some((147, 160))`
+/// - `48000 / 44100` -> `Some((160, 147))`
+/// - `96000 / 48000` -> `Some((2, 1))`
+/// - `48000 / 16000` -> `Some((3, 1))`
+pub fn exact_rational_ratio(input_rate: f64, output_rate: f64, max_den: u64) -> Option<(u64, u64)> {
+    // Only apply to integer sample rates (exact representation in u64).
+    let ri = input_rate.round();
+    let ro = output_rate.round();
+    if (input_rate - ri).abs() > 1e-9 || (output_rate - ro).abs() > 1e-9 {
+        return None;
+    }
+    if ri < 1.0 || ro < 1.0 || ri > 10_000_000.0 || ro > 10_000_000.0 {
+        return None;
+    }
+    let a = ri as u64;
+    let b = ro as u64;
+    let g = gcd_u64(a, b);
+    let num = a / g;
+    let den = b / g;
+    if den >= 1 && den <= max_den && num >= 1 {
+        Some((num, den))
+    } else {
+        None
+    }
+}
+
+/// Oversampled Kaiser-windowed sinc filter bank with cubic sub-phase interpolation,
+/// plus an exact zero-interpolation polyphase fast path for rational rate ratios.
 #[derive(Debug, Clone)]
 pub struct SincFilterBank {
     /// Total number of taps per phase (`2 * half_len`).
@@ -64,11 +93,15 @@ pub struct SincFilterBank {
     pub half_len: usize,
     /// Number of tabulated sub-phases in `[0, 1)`.
     pub phases: usize,
-    /// Filter bank stored as `[phase][tap]` with 3 extra guard phases for branchless cubic interp.
-    /// Actually stored as `phases + 3` rows, indexed by `(phase + 1)` with wrap-around symmetry.
+    /// Filter bank stored as `[phase][tap]`.
+    /// When `exact_polyphase` is true, stores exactly `phases` rows (no guard rows,
+    /// no cubic interpolation). Otherwise stores `phases + 4` rows for branchless
+    /// cubic Lagrange interpolation.
     coeffs: Vec<f64>,
     /// True when using fast 4-point cubic interpolation (`SOXR_QQ`).
     pub is_quick: bool,
+    /// True when using exact rational polyphase lookup (zero interpolation between phases).
+    pub exact_polyphase: bool,
     /// Normalized cutoff frequency used when building the kernel.
     pub cutoff: f64,
 }
@@ -82,7 +115,67 @@ impl SincFilterBank {
             phases: 1,
             coeffs: Vec::new(),
             is_quick: true,
+            exact_polyphase: false,
             cutoff: 1.0,
+        }
+    }
+
+    /// Build an exact rational polyphase filter bank with `num_phases` exact phases.
+    /// Zero interpolation error between phases and 4× fewer FLOPs/memory reads than
+    /// the general cubic-interpolated bank.
+    pub fn design_polyphase(attenuation_db: f64, passband_end: f64, io_ratio: f64, num_phases: usize) -> Self {
+        let downsample_scale = if io_ratio > 1.0 { 1.0 / io_ratio } else { 1.0 };
+        let pb = passband_end.clamp(0.5, 0.985);
+        let transition_out = (1.0 - pb).max(0.012);
+        let cutoff_out = pb + 0.5 * transition_out;
+        let cutoff = (cutoff_out * downsample_scale).clamp(1e-4, 0.995);
+
+        let delta_omega = (transition_out * downsample_scale * PI).max(1e-4);
+        let est_taps = ((attenuation_db - 7.95) / (2.285 * delta_omega)).ceil() as usize;
+        // Round taps up to multiple of 4 for clean 4-way unrolling / SIMD auto-vectorization.
+        let half_len = est_taps.div_ceil(2).clamp(16, 512).div_ceil(2) * 2;
+        let taps = half_len * 2;
+
+        let beta = kaiser_beta(attenuation_db);
+        let i0_beta = bessel_i0(beta);
+        let phases = num_phases.max(1);
+
+        let mut coeffs = vec![0.0_f64; phases * taps];
+        let half_span = half_len as f64;
+
+        for p_idx in 0..phases {
+            let frac = p_idx as f64 / phases as f64;
+            let row_slice = &mut coeffs[p_idx * taps..(p_idx + 1) * taps];
+
+            let mut sum = 0.0_f64;
+            for (t, coeff) in row_slice.iter_mut().enumerate() {
+                let d = (t as f64 - (half_len as f64 - 1.0)) - frac;
+                let u = d / half_span;
+                let val = if u.abs() >= 1.0 {
+                    0.0
+                } else {
+                    let window = bessel_i0(beta * (1.0 - u * u).max(0.0).sqrt()) / i0_beta;
+                    cutoff * sinc(cutoff * d) * window
+                };
+                *coeff = val;
+                sum += val;
+            }
+            if sum.abs() > 1e-12 {
+                let inv = 1.0 / sum;
+                for coeff in row_slice.iter_mut() {
+                    *coeff *= inv;
+                }
+            }
+        }
+
+        Self {
+            taps,
+            half_len,
+            phases,
+            coeffs,
+            is_quick: false,
+            exact_polyphase: true,
+            cutoff,
         }
     }
 
@@ -160,8 +253,37 @@ impl SincFilterBank {
             phases,
             coeffs,
             is_quick: false,
+            exact_polyphase: false,
             cutoff,
         }
+    }
+
+    /// Evaluate the exact polyphase row `phase_idx` at `buf[center_idx]`.
+    /// Uses 4-way unrolled accumulation for clean SIMD auto-vectorization.
+    #[inline]
+    pub fn evaluate_phase(&self, buf: &[f64], center_idx: usize, phase_idx: usize) -> f64 {
+        let taps = self.taps;
+        let start = center_idx - (self.half_len - 1);
+        let x = &buf[start..start + taps];
+        let c = &self.coeffs[phase_idx * taps..(phase_idx + 1) * taps];
+
+        let mut s0 = 0.0_f64;
+        let mut s1 = 0.0_f64;
+        let mut s2 = 0.0_f64;
+        let mut s3 = 0.0_f64;
+        let mut xi = x.chunks_exact(4);
+        let mut ci = c.chunks_exact(4);
+        for (xc, cc) in xi.by_ref().zip(ci.by_ref()) {
+            s0 += xc[0] * cc[0];
+            s1 += xc[1] * cc[1];
+            s2 += xc[2] * cc[2];
+            s3 += xc[3] * cc[3];
+        }
+        let mut sum = (s0 + s1) + (s2 + s3);
+        for (&xv, &cv) in xi.remainder().iter().zip(ci.remainder().iter()) {
+            sum += xv * cv;
+        }
+        sum
     }
 
     /// Evaluate the resampled output at `buf[center_idx + frac]`.

@@ -1,7 +1,7 @@
 //! Pure-Rust streaming and one-shot resampler engine (`#![forbid(unsafe_code)]`).
 
 use crate::convert::{read_interleaved, read_split, write_interleaved, write_split};
-use crate::dsp::SincFilterBank;
+use crate::dsp::{exact_rational_ratio, SincFilterBank};
 use crate::spec::{IoSpec, QualitySpec, RuntimeSpec, SampleType};
 
 /// Errors produced by `soxrrs-core`.
@@ -59,6 +59,12 @@ pub struct Resampler {
     out_scratch: Vec<Vec<f64>>,
     /// Current fractional read position inside `in_buf`.
     read_pos: f64,
+    /// Exact rational step `(num, den)` when using zero-interpolation polyphase fast path.
+    rational: Option<(u64, u64)>,
+    /// Current integer sample index inside `in_buf` for the rational fast path.
+    poly_center: usize,
+    /// Current integer phase numerator `0..den` for the rational fast path.
+    poly_phase: u64,
     /// Total input frames accepted since creation or last `clear()`.
     input_frames_total: u64,
     /// Total output frames emitted since creation or last `clear()`.
@@ -91,10 +97,23 @@ impl Resampler {
             return Err(Error::InvalidRate);
         }
 
-        let filter = if quality_spec.precision <= 0.0 {
-            SincFilterBank::quick()
+        let (filter, rational) = if quality_spec.precision <= 0.0 {
+            (SincFilterBank::quick(), None)
+        } else if let Some((num, den)) = exact_rational_ratio(input_rate, output_rate, 512) {
+            let fb = SincFilterBank::design_polyphase(
+                quality_spec.attenuation_db(),
+                quality_spec.passband_end,
+                io_ratio,
+                den as usize,
+            );
+            (fb, Some((num, den)))
         } else {
-            SincFilterBank::design(quality_spec.attenuation_db(), quality_spec.passband_end, io_ratio)
+            let fb = SincFilterBank::design(
+                quality_spec.attenuation_db(),
+                quality_spec.passband_end,
+                io_ratio,
+            );
+            (fb, None)
         };
 
         let left_pad = filter.half_len - 1;
@@ -126,6 +145,9 @@ impl Resampler {
             buf_len: left_pad,
             out_scratch,
             read_pos: left_pad as f64,
+            rational,
+            poly_center: left_pad,
+            poly_phase: 0,
             input_frames_total: 0,
             output_frames_total: 0,
             flushing: false,
@@ -144,6 +166,8 @@ impl Resampler {
         }
         self.buf_len = left_pad;
         self.read_pos = left_pad as f64;
+        self.poly_center = left_pad;
+        self.poly_phase = 0;
         self.input_frames_total = 0;
         self.output_frames_total = 0;
         self.flushing = false;
@@ -197,6 +221,16 @@ impl Resampler {
     pub fn set_io_ratio(&mut self, io_ratio: f64, slew_len: usize) -> Result<()> {
         if !io_ratio.is_finite() || io_ratio <= 0.0 {
             return Err(Error::InvalidRate);
+        }
+        if let Some((_, den)) = self.rational.take() {
+            self.read_pos = self.poly_center as f64 + (self.poly_phase as f64 / den as f64);
+        }
+        if self.filter.exact_polyphase {
+            self.filter = SincFilterBank::design(
+                self.quality_spec.attenuation_db(),
+                self.quality_spec.passband_end,
+                io_ratio,
+            );
         }
         if slew_len == 0 {
             self.io_ratio = io_ratio;
@@ -296,6 +330,56 @@ impl Resampler {
         };
 
         let mut odone = 0usize;
+        if let Some((step_num, den)) = self.rational {
+            let mut center = self.poly_center;
+            let mut phase = self.poly_phase;
+            while odone < limit_out {
+                if !self.flushing {
+                    if center + right_pad >= self.buf_len {
+                        break;
+                    }
+                } else if center + right_pad >= self.buf_len {
+                    let extra = right_pad + 64;
+                    self.ensure_in_capacity(extra);
+                    for ch_buf in &mut self.in_buf {
+                        for slot in &mut ch_buf[self.buf_len..self.buf_len + extra] {
+                            *slot = 0.0;
+                        }
+                    }
+                    self.buf_len += extra;
+                }
+
+                let p_usize = phase as usize;
+                for ch in 0..self.channels {
+                    self.out_scratch[ch][odone] =
+                        self.filter.evaluate_phase(&self.in_buf[ch], center, p_usize);
+                }
+                odone += 1;
+
+                let next = phase + step_num;
+                center += (next / den) as usize;
+                phase = next % den;
+            }
+            self.poly_center = center;
+            self.poly_phase = phase;
+            self.read_pos = center as f64 + (phase as f64 / den as f64);
+
+            self.output_frames_total += odone as u64;
+
+            if center > left_pad {
+                let shift = center - left_pad;
+                let remaining = self.buf_len.saturating_sub(shift);
+                for ch_buf in &mut self.in_buf {
+                    ch_buf.copy_within(shift..self.buf_len, 0);
+                }
+                self.buf_len = remaining;
+                self.poly_center -= shift;
+                self.read_pos = self.poly_center as f64 + (phase as f64 / den as f64);
+            }
+
+            return odone;
+        }
+
         while odone < limit_out {
             let center = self.read_pos.floor() as usize;
             if !self.flushing {

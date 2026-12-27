@@ -32,11 +32,11 @@ Legenda:
 ## Fase 3: Performa CPU, Real-Time & Zero-Alloc Hot Path
 
 - [x] **Zero-allocation hot path (<= 8 kanal)** pada `soxr_process` menggunakan buffer pra-alokasi di `soxrrs-core` dan stack fast path `[&[u8]; 8]` untuk split I/O (`mono`, `stereo`, `5.1`, `7.1`).
-- [x] **Benchmark throughput multi-channel** (`soxrrs-diff-test --bench`): `1ch/2ch/6ch` pada `44.1k->48k`, `48k->44.1k`, `96k->48k` (`HQ` ~2.4–2.9 MS/s / 10–27x RT, `QQ` 22.8 MS/s / 258.5x RT, single-threaded). Perbandingan langsung vs `libsoxr.so.0` C dan optimasi SIMD masih belum dikerjakan.
+- [x] **Benchmark throughput multi-channel** (`soxrrs-diff-test --bench` + komparasi C `dlopen`): `soxrrs` HQ `2.2–2.9 MS/s` (`0.02x–0.12x` vs C `libsoxr.so.0` 21–133 MS/s), QQ `20.8 MS/s` (`0.38x` vs C 55.3 MS/s). Optimasi FFT/polyphase rasio tetap & SIMD jadi target lanjutan Fase 3.
 - [ ] **Multi-thread opsional** (via `rayon` terisolasi / `num_threads` di `soxr_runtime_spec_t`) tanpa menarik `libgomp.so.1`.
 
 ## Opsional & Rilis (`crates.io` / `nvm.web.id`)
 
 - [ ] **WASM Audio Playground (`crates/soxrrs-web`, `web/`)**: upload WAV/sweep di browser, bandingkan respons frekuensi/aliasing langsung di `https://nvm.web.id/soxrrs/studio/`.
-- [ ] **CI & rilis lintas platform**: GitHub Actions (tests, clippy `-D warnings`, ABI probe `SONAME`/`NEEDED`/`dlopen`, `cargo-deny`), biner prebuilt Linux/macOS/Windows (`libsoxr.so.0`), dan publikasi ke **crates.io**.
+- [x] **CI GitHub Actions (`.github/workflows/ci.yml`)**: clippy `-D warnings`, workspace tests, ABI probe (`SONAME`/`libgomp`/`libstdc++`/18 simbol), corpus akustik + artifact `report.json`/`report.html`. (Publikasi biner prebuilt & `crates.io` masih menunggu rilis.)
 - [ ] **Integrasi ke ekosistem NVM**: tampilkan di `nvm.web.id/soxrrs/` dan perbarui node `swr-soxr` pada `/notes/ffmpeg-rust-rewrite-map/` dari *Partial* ke *NVM Lab Shipped [C-ABI Drop-In]*.

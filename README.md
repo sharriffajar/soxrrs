@@ -10,10 +10,30 @@
 ## Workspace Structure
 
 - **`crates/soxrrs`**: Public facade crate (`#![forbid(unsafe_code)]`).
-- **`crates/soxrrs-core`**: Pure-Rust resampling engine (`#![forbid(unsafe_code)]`), sample-format conversion, quality presets, delay & clip accounting.
-- **`crates/soxrrs-capi`**: Drop-in `libsoxr.so.0` C ABI layer (`cdylib` + `rlib`, `SONAME libsoxr.so.0`). All `unsafe` code in the workspace is strictly isolated here.
-- **`crates/soxrrs-diff-test`**: Dev-only differential test harness comparing `soxrrs` against system `libsoxr.so.0`.
+- **`crates/soxrrs-core`**: Pure-Rust resampling engine (`#![forbid(unsafe_code)]`, zero external deps), Kaiser-windowed sinc filter bank with cubic Lagrange sub-phase interpolation, sample-format conversion (`f32`/`f64`/`i32`/`i16`, interleaved & split), delay & clip accounting.
+- **`crates/soxrrs-capi`**: Drop-in `libsoxr.so.0` C ABI layer (`cdylib` + `rlib`, `SONAME libsoxr.so.0`, all 18 symbols). All `unsafe` code in the workspace is strictly isolated here.
+- **`crates/soxrrs-diff-test`**: Dev-only acoustic parity corpus, throughput benchmark suite, FFmpeg `LD_PRELOAD` smoke test, and JSON/HTML report generator.
 
-## Status
+## Quick Start
 
-Initial scaffold and architecture docs (`v0.1.0` pre-release). See [docs/ROADMAP.md](docs/ROADMAP.md) for current milestones.
+```bash
+# Build drop-in libsoxr.so.0
+cargo build --release -p soxrrs-capi
+ln -sf libsoxr.so target/release/libsoxr.so.0
+
+# Run FFmpeg with soxrrs via LD_PRELOAD
+LD_PRELOAD=./target/release/libsoxr.so.0 \
+  ffmpeg -i input.wav -af "aresample=resampler=soxr:precision=28" -ar 48000 output.wav
+
+# Run tests, acoustic corpus, benchmarks, and HTML report
+cargo test --workspace
+cargo run --release -p soxrrs-diff-test -- --bench --ffmpeg \
+  --json target/report.json --html target/report.html
+```
+
+## Verified Status (`v0.1.0`)
+
+- **ABI:** All 18 locked `soxr_*` symbols exported with `SONAME [libsoxr.so.0]`. `DT_NEEDED`: `libgcc_s.so.1`, `libm.so.6`, `libc.so.6`, `ld-linux-x86-64.so.2` (no `libgomp.so.1`, no `libstdc++`).
+- **Acoustic corpus (12/12 PASS):** HQ SNR `153.02 dB`, VHQ SNR `191.19 dB`, alias rejection `-151.78 dB`, passband ripple `0.000 dB` (`0.1–18 kHz`), 4-tone IMD `156.10 dB`, chirp sweep `152.02 dB`.
+- **Live FFmpeg `LD_PRELOAD` parity vs system `libsoxr.so.0` (6/6 PASS, exact sample counts):** `140.12 dB` (`f32 p28`), `108.95 dB` (`s16 p20`), `182.22 dB` (`s32 p28`).
+- **Single-threaded throughput (baseline scalar `f64` kernel):** HQ `2.2–2.9 MS/s` (`10–27x RT`), QQ `20.8 MS/s` (`0.38x` of C `libsoxr.so.0`). FFT/SIMD acceleration is planned for Fase 3.

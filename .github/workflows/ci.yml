@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-abi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Workspace tests
+        run: cargo test --workspace
+
+      - name: Build release libsoxr.so.0
+        run: |
+          cargo build --release -p soxrrs-capi
+          ln -sf libsoxr.so target/release/libsoxr.so.0
+
+      - name: Verify SONAME, zero libgomp, and 18 locked symbols
+        run: |
+          readelf -d target/release/libsoxr.so.0 | grep -q 'SONAME.*\[libsoxr.so.0\]'
+          ! readelf -d target/release/libsoxr.so.0 | grep -q 'libgomp'
+          ! readelf -d target/release/libsoxr.so.0 | grep -q 'libstdc++'
+          diff -u \
+            <(grep -v '^#' docs/abi_symbols_lock.txt | grep -v '^$' | sort) \
+            <(nm -D --defined-only target/release/libsoxr.so.0 | awk '$2=="T" && $3 ~ /^soxr_/ {print $3}' | sort)
+
+      - name: Acoustic parity corpus
+        run: cargo run --release -p soxrrs-diff-test -- --json target/report.json --html target/report.html
+
+      - name: Upload parity report
+        uses: actions/upload-artifact@v4
+        with:
+          name: soxrrs-parity-report
+          path: |
+            target/report.json
+            target/report.html

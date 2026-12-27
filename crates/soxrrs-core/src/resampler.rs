@@ -333,6 +333,8 @@ impl Resampler {
         if let Some((step_num, den)) = self.rational {
             let mut center = self.poly_center;
             let mut phase = self.poly_phase;
+            let is_int_downsample = den == 1;
+            let ch_count = self.channels;
             while odone < limit_out {
                 if !self.flushing {
                     if center + right_pad >= self.buf_len {
@@ -349,16 +351,47 @@ impl Resampler {
                     self.buf_len += extra;
                 }
 
-                let p_usize = phase as usize;
-                for ch in 0..self.channels {
-                    self.out_scratch[ch][odone] =
-                        self.filter.evaluate_phase(&self.in_buf[ch], center, p_usize);
-                }
-                odone += 1;
+                if is_int_downsample {
+                    if ch_count == 2 {
+                        let (yl, yr) = self.filter.evaluate_phase_stereo(
+                            &self.in_buf[0],
+                            &self.in_buf[1],
+                            center,
+                            0,
+                        );
+                        self.out_scratch[0][odone] = yl;
+                        self.out_scratch[1][odone] = yr;
+                    } else {
+                        for ch in 0..ch_count {
+                            self.out_scratch[ch][odone] =
+                                self.filter.evaluate_phase(&self.in_buf[ch], center, 0);
+                        }
+                    }
+                    odone += 1;
+                    center += step_num as usize;
+                } else {
+                    let p_usize = phase as usize;
+                    if ch_count == 2 {
+                        let (yl, yr) = self.filter.evaluate_phase_stereo(
+                            &self.in_buf[0],
+                            &self.in_buf[1],
+                            center,
+                            p_usize,
+                        );
+                        self.out_scratch[0][odone] = yl;
+                        self.out_scratch[1][odone] = yr;
+                    } else {
+                        for ch in 0..ch_count {
+                            self.out_scratch[ch][odone] =
+                                self.filter.evaluate_phase(&self.in_buf[ch], center, p_usize);
+                        }
+                    }
+                    odone += 1;
 
-                let next = phase + step_num;
-                center += (next / den) as usize;
-                phase = next % den;
+                    let next = phase + step_num;
+                    center += (next / den) as usize;
+                    phase = next % den;
+                }
             }
             self.poly_center = center;
             self.poly_phase = phase;

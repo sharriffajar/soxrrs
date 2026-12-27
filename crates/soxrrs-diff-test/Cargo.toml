@@ -1,0 +1,11 @@
+[package]
+name = "soxrrs-diff-test"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Differential parity harness comparing soxrrs against system libsoxr.so.0"
+publish = false
+
+[dependencies]
+soxrrs-core.workspace = true

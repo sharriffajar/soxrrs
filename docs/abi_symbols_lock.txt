@@ -1,0 +1,32 @@
+# Audited libsoxr C ABI symbols (target SONAME: libsoxr.so.0)
+# Reference: /lib/x86_64-linux-gnu/libsoxr.so.0 (system libsoxr)
+# System DT_NEEDED: libm.so.6, libgomp.so.1, libc.so.6
+# Primary consumers: FFmpeg libswresample/soxr_resample.c (--enable-libsoxr), mpv, PipeWire
+
+## Version & error reporting
+soxr_version
+soxr_engine
+soxr_error
+soxr_set_error
+
+## Specification builders (value structs)
+soxr_io_spec
+soxr_quality_spec
+soxr_runtime_spec
+
+## Resampler lifecycle
+soxr_create
+soxr_clear
+soxr_delete
+
+## Configuration & runtime introspection
+soxr_delay
+soxr_num_clips
+soxr_set_io_ratio
+soxr_set_num_channels
+
+## Streaming & one-shot resampling
+soxr_process
+soxr_set_input_fn
+soxr_output
+soxr_oneshot

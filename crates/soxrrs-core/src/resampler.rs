@@ -364,6 +364,61 @@ impl Resampler {
             let mut phase = self.poly_phase;
             let is_int_downsample = den == 1;
             let ch_count = self.channels;
+            let use_mt = self.runtime_spec.num_threads >= 2
+                && ch_count >= 2
+                && limit_out >= 1024
+                && !self.flushing
+                && center + right_pad < self.buf_len;
+
+            if use_mt {
+                // Compute how many output frames are available with the current buffered input.
+                let mut avail = 0usize;
+                let mut c_sim = center;
+                let mut p_sim = phase;
+                while avail < limit_out && c_sim + right_pad < self.buf_len {
+                    avail += 1;
+                    if is_int_downsample {
+                        c_sim += step_num as usize;
+                    } else {
+                        let next = p_sim + step_num;
+                        c_sim += (next / den) as usize;
+                        p_sim = next % den;
+                    }
+                }
+                if avail >= 1024 {
+                    let filter = &self.filter;
+                    let in_buf = &self.in_buf;
+                    let max_threads = (self.runtime_spec.num_threads as usize).min(ch_count);
+                    let chunk_ch = ch_count.div_ceil(max_threads);
+                    std::thread::scope(|s| {
+                        for (t_idx, out_group) in self.out_scratch.chunks_mut(chunk_ch).enumerate() {
+                            let ch_start = t_idx * chunk_ch;
+                            let in_group = &in_buf[ch_start..ch_start + out_group.len()];
+                            s.spawn(move || {
+                                let mut c_loc = center;
+                                let mut p_loc = phase;
+                                for out_i in 0..avail {
+                                    let p_usize = if is_int_downsample { 0 } else { p_loc as usize };
+                                    for (in_ch, out_ch) in in_group.iter().zip(out_group.iter_mut()) {
+                                        out_ch[out_i] = filter.evaluate_phase(in_ch, c_loc, p_usize);
+                                    }
+                                    if is_int_downsample {
+                                        c_loc += step_num as usize;
+                                    } else {
+                                        let next = p_loc + step_num;
+                                        c_loc += (next / den) as usize;
+                                        p_loc = next % den;
+                                    }
+                                }
+                            });
+                        }
+                    });
+                    odone = avail;
+                    center = c_sim;
+                    phase = p_sim;
+                }
+            }
+
             while odone < limit_out {
                 if !self.flushing {
                     if center + right_pad >= self.buf_len {

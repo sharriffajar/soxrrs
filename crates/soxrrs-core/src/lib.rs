@@ -160,4 +160,48 @@ mod tests {
         let _ = r.process_interleaved(None, 0, &mut obytes, 8);
         assert!(r.num_clips() >= 2, "expected clips >= 2, got {}", r.num_clips());
     }
+
+    #[test]
+    fn multithread_matches_singlethread_bit_exact() {
+        let ch = 6usize;
+        let frames = 4096usize;
+        let input: Vec<f64> = (0..frames * ch)
+            .map(|i| {
+                let c = (i % ch) as f64 + 1.0;
+                0.5 * (2.0 * PI * (400.0 * c) * (i / ch) as f64 / 44100.0).sin()
+            })
+            .collect();
+
+        let out_frames = 5000usize;
+        let mut r1 = Resampler::new(
+            44100.0,
+            48000.0,
+            ch,
+            IoSpec::new(SampleType::Float64I, SampleType::Float64I),
+            QualitySpec::from_preset(QualityPreset::High),
+            RuntimeSpec::new(1),
+        )
+        .unwrap();
+        let mut out1 = vec![0.0_f64; out_frames * ch];
+        let p1a = r1.process_f64(Some(&input), &mut out1);
+        let p1b = r1.process_f64(None, &mut out1[p1a.odone * ch..]);
+
+        let mut r4 = Resampler::new(
+            44100.0,
+            48000.0,
+            ch,
+            IoSpec::new(SampleType::Float64I, SampleType::Float64I),
+            QualitySpec::from_preset(QualityPreset::High),
+            RuntimeSpec::new(4),
+        )
+        .unwrap();
+        let mut out4 = vec![0.0_f64; out_frames * ch];
+        let p4a = r4.process_f64(Some(&input), &mut out4);
+        let p4b = r4.process_f64(None, &mut out4[p4a.odone * ch..]);
+
+        assert_eq!(p1a, p4a);
+        assert_eq!(p1b, p4b);
+        let total = (p1a.odone + p1b.odone) * ch;
+        assert_eq!(out1[..total], out4[..total]);
+    }
 }

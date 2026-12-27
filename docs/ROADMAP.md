@@ -33,7 +33,7 @@ Legenda:
 
 - [x] **Zero-allocation hot path (<= 8 kanal)** pada `soxr_process` menggunakan buffer pra-alokasi di `soxrrs-core` dan stack fast path `[&[u8]; 8]` untuk split I/O (`mono`, `stereo`, `5.1`, `7.1`).
 - [x] **Benchmark throughput multi-channel** (`soxrrs-diff-test --bench` + komparasi C `dlopen`): setelah fast path **exact rational polyphase** (`gcd` + 4-way unrolled `evaluate_phase`), `soxrrs` HQ naik ~3–3.8x ke **`4.4–10.8 MS/s`** (`27–141x RT`, `0.23–0.32x` vs C pada `44.1k↔48k`), QQ **`27.0 MS/s`** (`0.45x` vs C 59.6 MS/s), dan VHQ SNR naik ke **`217.89 dB`**. Optimasi lanjutan: half-band/FFT overlap-add untuk rasio besar (`96k->48k`).
-- [ ] **Multi-thread opsional** (via `rayon` terisolasi / `num_threads` di `soxr_runtime_spec_t`) tanpa menarik `libgomp.so.1`.
+- [x] **Multi-thread opsional** (via `std::thread::scope` zero-dependency di `soxrrs-core`, menghormati `num_threads >= 2` di `soxr_runtime_spec_t` untuk stream multi-channel besar) tanpa menarik `libgomp.so.1` atau crate tambahan; parity bit-exact terverifikasi (`multithread_matches_singlethread_bit_exact`).
 
 ## Opsional & Rilis (`crates.io` / `nvm.web.id`)
 

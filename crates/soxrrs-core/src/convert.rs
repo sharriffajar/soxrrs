@@ -36,7 +36,8 @@ fn read_f64_ne(bytes: &[u8], idx: usize) -> f64 {
 #[inline]
 fn read_i32_ne(bytes: &[u8], idx: usize) -> f64 {
     let off = idx * 4;
-    i32::from_ne_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]) as f64 * I32_INV
+    i32::from_ne_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]) as f64
+        * I32_INV
 }
 
 #[inline]

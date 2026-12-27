@@ -54,8 +54,9 @@ pub struct SoxrRuntimeSpec {
 }
 
 pub type SoxrError = *const c_char;
-pub type SoxrInputFn =
-    Option<extern "C" fn(input_fn_state: *mut c_void, data: *mut *const c_void, len: usize) -> usize>;
+pub type SoxrInputFn = Option<
+    extern "C" fn(input_fn_state: *mut c_void, data: *mut *const c_void, len: usize) -> usize,
+>;
 
 /// Opaque handle behind `soxr_t`.
 pub struct SoxrHandle {
@@ -354,7 +355,9 @@ pub unsafe extern "C" fn soxr_set_num_channels(
     match handle.resampler.set_num_channels(num_channels as usize) {
         Ok(()) => {
             handle.in_planes.resize(num_channels as usize, ptr::null());
-            handle.out_planes.resize(num_channels as usize, ptr::null_mut());
+            handle
+                .out_planes
+                .resize(num_channels as usize, ptr::null_mut());
             handle.error = None;
             ptr::null()
         }
@@ -819,10 +822,15 @@ mod tests {
             };
             let s = soxr_create(44100.0, 48000.0, 1, ptr::null_mut(), &io, &q, ptr::null());
             assert!(!s.is_null());
-            assert!(soxr_set_input_fn(s, Some(pull), (&mut st as *mut State).cast(), 256).is_null());
+            assert!(
+                soxr_set_input_fn(s, Some(pull), (&mut st as *mut State).cast(), 256).is_null()
+            );
             let mut out = vec![0.0_f32; 2048];
             let got = soxr_output(s, out.as_mut_ptr().cast(), out.len());
-            assert!(got > 1000 && got <= 1200, "unexpected callback output len: {got}");
+            assert!(
+                got > 1000 && got <= 1200,
+                "unexpected callback output len: {got}"
+            );
             soxr_delete(s);
 
             let mut os_out = vec![0.0_f32; 1200];

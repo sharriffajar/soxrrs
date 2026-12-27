@@ -129,7 +129,12 @@ impl SincFilterBank {
     /// Build an exact rational polyphase filter bank with `num_phases` exact phases.
     /// Zero interpolation error between phases and 4× fewer FLOPs/memory reads than
     /// the general cubic-interpolated bank.
-    pub fn design_polyphase(attenuation_db: f64, passband_end: f64, io_ratio: f64, num_phases: usize) -> Self {
+    pub fn design_polyphase(
+        attenuation_db: f64,
+        passband_end: f64,
+        io_ratio: f64,
+        num_phases: usize,
+    ) -> Self {
         let downsample_scale = if io_ratio > 1.0 { 1.0 / io_ratio } else { 1.0 };
         let pb = passband_end.clamp(0.5, 0.985);
         let transition_out = (1.0 - pb).max(0.012);

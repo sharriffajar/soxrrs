@@ -47,7 +47,12 @@ pub unsafe extern "C" fn soxrrs_wasm_resample_f32(
     out_ptr: *mut f32,
     out_cap_frames: usize,
 ) -> usize {
-    if in_ptr.is_null() || out_ptr.is_null() || channels == 0 || in_frames == 0 || out_cap_frames == 0 {
+    if in_ptr.is_null()
+        || out_ptr.is_null()
+        || channels == 0
+        || in_frames == 0
+        || out_cap_frames == 0
+    {
         return 0;
     }
     let preset = match quality {

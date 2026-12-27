@@ -16,7 +16,10 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidRate => write!(f, "input and output sample rates must be positive and finite"),
+            Self::InvalidRate => write!(
+                f,
+                "input and output sample rates must be positive and finite"
+            ),
             Self::InvalidChannels => write!(f, "channel count must be >= 1"),
             Self::InvalidSpec(msg) => write!(f, "invalid spec: {msg}"),
             Self::BufferTooSmall => write!(f, "provided buffer is smaller than required"),
@@ -91,7 +94,11 @@ impl Resampler {
         quality_spec: QualitySpec,
         runtime_spec: RuntimeSpec,
     ) -> Result<Self> {
-        if !input_rate.is_finite() || !output_rate.is_finite() || input_rate <= 0.0 || output_rate <= 0.0 {
+        if !input_rate.is_finite()
+            || !output_rate.is_finite()
+            || input_rate <= 0.0
+            || output_rate <= 0.0
+        {
             return Err(Error::InvalidRate);
         }
         let io_ratio = input_rate / output_rate;
@@ -393,16 +400,20 @@ impl Resampler {
                     let max_threads = (self.runtime_spec.num_threads as usize).min(ch_count);
                     let chunk_ch = ch_count.div_ceil(max_threads);
                     std::thread::scope(|s| {
-                        for (t_idx, out_group) in self.out_scratch.chunks_mut(chunk_ch).enumerate() {
+                        for (t_idx, out_group) in self.out_scratch.chunks_mut(chunk_ch).enumerate()
+                        {
                             let ch_start = t_idx * chunk_ch;
                             let in_group = &in_buf[ch_start..ch_start + out_group.len()];
                             s.spawn(move || {
                                 let mut c_loc = center;
                                 let mut p_loc = phase;
                                 for out_i in 0..avail {
-                                    let p_usize = if is_int_downsample { 0 } else { p_loc as usize };
-                                    for (in_ch, out_ch) in in_group.iter().zip(out_group.iter_mut()) {
-                                        out_ch[out_i] = filter.evaluate_phase(in_ch, c_loc, p_usize);
+                                    let p_usize =
+                                        if is_int_downsample { 0 } else { p_loc as usize };
+                                    for (in_ch, out_ch) in in_group.iter().zip(out_group.iter_mut())
+                                    {
+                                        out_ch[out_i] =
+                                            filter.evaluate_phase(in_ch, c_loc, p_usize);
                                     }
                                     if is_int_downsample {
                                         c_loc += step_num as usize;
@@ -469,7 +480,8 @@ impl Resampler {
                     } else {
                         for ch in 0..ch_count {
                             self.out_scratch[ch][odone] =
-                                self.filter.evaluate_phase(&self.in_buf[ch], center, p_usize);
+                                self.filter
+                                    .evaluate_phase(&self.in_buf[ch], center, p_usize);
                         }
                     }
                     odone += 1;
@@ -564,7 +576,14 @@ impl Resampler {
         if let Some(src) = ibuf {
             if ilen > 0 {
                 self.ensure_in_capacity(ilen);
-                read_interleaved(src, self.io_spec.itype, self.channels, ilen, &mut self.in_buf, self.buf_len);
+                read_interleaved(
+                    src,
+                    self.io_spec.itype,
+                    self.channels,
+                    ilen,
+                    &mut self.in_buf,
+                    self.buf_len,
+                );
                 self.buf_len += ilen;
                 self.input_frames_total += ilen as u64;
                 idone = ilen;
@@ -602,7 +621,13 @@ impl Resampler {
         if let Some(src_planes) = ibuf {
             if ilen > 0 {
                 self.ensure_in_capacity(ilen);
-                read_split(src_planes, self.io_spec.itype, ilen, &mut self.in_buf, self.buf_len);
+                read_split(
+                    src_planes,
+                    self.io_spec.itype,
+                    ilen,
+                    &mut self.in_buf,
+                    self.buf_len,
+                );
                 self.buf_len += ilen;
                 self.input_frames_total += ilen as u64;
                 idone = ilen;

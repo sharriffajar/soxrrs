@@ -138,9 +138,21 @@ impl QualitySpec {
 
         // Passband values audited directly from /lib/x86_64-linux-gnu/libsoxr.so.0 (0.1.3).
         let (precision, mut passband_end, default_flags): (f64, f64, u64) = match q {
-            0 => (0.0, 0.938866, qflags::INTERNAL_FLAG_LSB | qflags::ROLLOFF_MEDIUM),
-            1 => (16.0, 0.676270, qflags::INTERNAL_FLAG_LSB | qflags::ROLLOFF_MEDIUM),
-            2 => (16.0, 0.915881, qflags::INTERNAL_FLAG_LSB | qflags::ROLLOFF_MEDIUM),
+            0 => (
+                0.0,
+                0.938866,
+                qflags::INTERNAL_FLAG_LSB | qflags::ROLLOFF_MEDIUM,
+            ),
+            1 => (
+                16.0,
+                0.676270,
+                qflags::INTERNAL_FLAG_LSB | qflags::ROLLOFF_MEDIUM,
+            ),
+            2 => (
+                16.0,
+                0.915881,
+                qflags::INTERNAL_FLAG_LSB | qflags::ROLLOFF_MEDIUM,
+            ),
             3 => (16.0, 0.915881, qflags::INTERNAL_FLAG_LSB),
             4 => (20.0, 0.913744, qflags::INTERNAL_FLAG_LSB),
             5 => (24.0, 0.912322, qflags::INTERNAL_FLAG_LSB),

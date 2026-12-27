@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.78"
@@ -19,4 +19,4 @@ keywords = ["soxr", "resampler", "audio", "ffmpeg", "dsp"]
 categories = ["multimedia::audio"]
 
 [workspace.dependencies]
-soxrrs-core = { path = "crates/soxrrs-core", version = "0.1.0" }
+soxrrs-core = { path = "crates/soxrrs-core", version = "1.0.0" }

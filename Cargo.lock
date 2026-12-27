@@ -4,32 +4,32 @@ version = 3
 
 [[package]]
 name = "soxrrs"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "soxrrs-core",
 ]
 
 [[package]]
 name = "soxrrs-capi"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "soxrrs-core",
 ]
 
 [[package]]
 name = "soxrrs-core"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "soxrrs-diff-test"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "soxrrs-core",
 ]
 
 [[package]]
 name = "soxrrs-web"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "soxrrs-core",
 ]

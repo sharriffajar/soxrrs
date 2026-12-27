@@ -95,8 +95,14 @@ fn alias_rejection_db(in_rate: f64, out_rate: f64, stop_freq: f64, preset: Quali
     }
 }
 
-fn passband_ripple_db(in_rate: f64, out_rate: f64, preset: QualityPreset) -> (f64, Vec<(f64, f64)>) {
-    let freqs = [100.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 15000.0, 18000.0];
+fn passband_ripple_db(
+    in_rate: f64,
+    out_rate: f64,
+    preset: QualityPreset,
+) -> (f64, Vec<(f64, f64)>) {
+    let freqs = [
+        100.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 15000.0, 18000.0,
+    ];
     let n_in = 8192;
     let mut curve = Vec::with_capacity(freqs.len());
     let mut min_db = f64::INFINITY;
@@ -544,12 +550,47 @@ fn main() {
     if run_bench || json_path.is_some() || html_path.is_some() {
         println!("\nThroughput Benchmarks (f32 interleaved, single-threaded):");
         let specs = [
-            ("44.1k -> 48k", 1, 44100.0, 48000.0, QualityPreset::High, "HQ"),
-            ("44.1k -> 48k", 2, 44100.0, 48000.0, QualityPreset::High, "HQ"),
-            ("44.1k -> 48k", 6, 44100.0, 48000.0, QualityPreset::High, "HQ"),
-            ("48k -> 44.1k", 2, 48000.0, 44100.0, QualityPreset::High, "HQ"),
+            (
+                "44.1k -> 48k",
+                1,
+                44100.0,
+                48000.0,
+                QualityPreset::High,
+                "HQ",
+            ),
+            (
+                "44.1k -> 48k",
+                2,
+                44100.0,
+                48000.0,
+                QualityPreset::High,
+                "HQ",
+            ),
+            (
+                "44.1k -> 48k",
+                6,
+                44100.0,
+                48000.0,
+                QualityPreset::High,
+                "HQ",
+            ),
+            (
+                "48k -> 44.1k",
+                2,
+                48000.0,
+                44100.0,
+                QualityPreset::High,
+                "HQ",
+            ),
             ("96k -> 48k", 2, 96000.0, 48000.0, QualityPreset::High, "HQ"),
-            ("44.1k -> 48k", 2, 44100.0, 48000.0, QualityPreset::Quick, "QQ"),
+            (
+                "44.1k -> 48k",
+                2,
+                44100.0,
+                48000.0,
+                QualityPreset::Quick,
+                "QQ",
+            ),
         ];
         for (name, ch, sr_in, sr_out, preset, label) in specs {
             let row = bench_throughput(name, ch, sr_in, sr_out, preset, label);

@@ -31,7 +31,7 @@ cargo run --release -p soxrrs-diff-test -- --bench --ffmpeg \
   --json target/report.json --html target/report.html
 ```
 
-## Verified Status (`v0.1.0`)
+## Verified Status (`v1.0.0`)
 
 - **ABI:** All 18 locked `soxr_*` symbols exported with `SONAME [libsoxr.so.0]`. `DT_NEEDED`: `libgcc_s.so.1`, `libm.so.6`, `libc.so.6`, `ld-linux-x86-64.so.2` (no `libgomp.so.1`, no `libstdc++`).
 - **Acoustic corpus (12/12 PASS):** HQ SNR `153.07 dB`, VHQ SNR `217.89 dB`, alias rejection `-151.78 dB`, passband ripple `0.000 dB` (`0.1–18 kHz`), 4-tone IMD `154.16 dB`, chirp sweep `152.50 dB`.

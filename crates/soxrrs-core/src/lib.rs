@@ -57,7 +57,10 @@ mod tests {
             err_pow += e * e;
         }
         let snr_db = 10.0 * (sig_pow / err_pow).log10();
-        assert!(snr_db >= 115.0, "expected HQ SNR >= 115 dB, got {snr_db:.2} dB");
+        assert!(
+            snr_db >= 115.0,
+            "expected HQ SNR >= 115 dB, got {snr_db:.2} dB"
+        );
     }
 
     #[test]
@@ -98,7 +101,10 @@ mod tests {
             err_pow += e * e;
         }
         let snr_db = 10.0 * (sig_pow / err_pow).log10();
-        assert!(snr_db >= 140.0, "expected VHQ SNR >= 140 dB, got {snr_db:.2} dB");
+        assert!(
+            snr_db >= 140.0,
+            "expected VHQ SNR >= 140 dB, got {snr_db:.2} dB"
+        );
     }
 
     #[test]
@@ -133,7 +139,10 @@ mod tests {
             .iter()
             .fold(0.0_f64, |acc, &v| acc.max(v.abs()));
         let alias_db = 20.0 * (max_alias / 0.8).log10();
-        assert!(alias_db <= -115.0, "expected alias <= -115 dB, got {alias_db:.2} dB");
+        assert!(
+            alias_db <= -115.0,
+            "expected alias <= -115 dB, got {alias_db:.2} dB"
+        );
     }
 
     #[test]
@@ -158,7 +167,11 @@ mod tests {
         let mut obytes = vec![0u8; 32];
         let _ = r.process_interleaved(Some(&ibytes), 8, &mut obytes, 8);
         let _ = r.process_interleaved(None, 0, &mut obytes, 8);
-        assert!(r.num_clips() >= 2, "expected clips >= 2, got {}", r.num_clips());
+        assert!(
+            r.num_clips() >= 2,
+            "expected clips >= 2, got {}",
+            r.num_clips()
+        );
     }
 
     #[test]

@@ -352,48 +352,8 @@ impl SincFilterBank {
         center_idx: usize,
         phase_idx: usize,
     ) -> (f64, f64) {
-        let taps = self.taps;
-        let start = center_idx - (self.half_len - 1);
-        let xl = &buf_l[start..start + taps];
-        let xr = &buf_r[start..start + taps];
-        let c = &self.coeffs[phase_idx * taps..(phase_idx + 1) * taps];
-
-        let mut l0 = 0.0_f64;
-        let mut l1 = 0.0_f64;
-        let mut r0 = 0.0_f64;
-        let mut r1 = 0.0_f64;
-        let mut l2 = 0.0_f64;
-        let mut l3 = 0.0_f64;
-        let mut r2 = 0.0_f64;
-        let mut r3 = 0.0_f64;
-        let mut xli = xl.chunks_exact(4);
-        let mut xri = xr.chunks_exact(4);
-        let mut ci = c.chunks_exact(4);
-        for ((lc, rc), cc) in xli.by_ref().zip(xri.by_ref()).zip(ci.by_ref()) {
-            let c0 = cc[0];
-            let c1 = cc[1];
-            let c2 = cc[2];
-            let c3 = cc[3];
-            l0 += lc[0] * c0;
-            r0 += rc[0] * c0;
-            l1 += lc[1] * c1;
-            r1 += rc[1] * c1;
-            l2 += lc[2] * c2;
-            r2 += rc[2] * c2;
-            l3 += lc[3] * c3;
-            r3 += rc[3] * c3;
-        }
-        let mut sum_l = (l0 + l1) + (l2 + l3);
-        let mut sum_r = (r0 + r1) + (r2 + r3);
-        for ((&lv, &rv), &cv) in xli
-            .remainder()
-            .iter()
-            .zip(xri.remainder().iter())
-            .zip(ci.remainder().iter())
-        {
-            sum_l += lv * cv;
-            sum_r += rv * cv;
-        }
+        let sum_l = self.evaluate_phase(buf_l, center_idx, phase_idx);
+        let sum_r = self.evaluate_phase(buf_r, center_idx, phase_idx);
         (sum_l, sum_r)
     }
 

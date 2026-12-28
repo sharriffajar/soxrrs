@@ -4,8 +4,10 @@
 
 pub mod convert;
 pub mod dsp;
+pub mod fft;
 pub mod resampler;
 pub mod spec;
+pub mod twostage;
 
 pub use resampler::{oneshot_interleaved, Error, ProcessResult, Resampler, Result};
 pub use spec::{qflags, recipe, IoSpec, QualityPreset, QualitySpec, RuntimeSpec, SampleType};

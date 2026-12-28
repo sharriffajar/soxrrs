@@ -3,6 +3,7 @@
 use crate::convert::{read_interleaved, read_split, write_interleaved, write_split};
 use crate::dsp::{exact_rational_ratio, SincFilterBank};
 use crate::spec::{IoSpec, QualitySpec, RuntimeSpec, SampleType};
+use crate::twostage::TwoStageDft;
 
 /// Errors produced by `soxrrs-core`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +71,8 @@ pub struct Resampler {
     poly_center: usize,
     /// Current integer phase numerator `0..den` for the rational fast path.
     poly_phase: u64,
+    /// Optional two-stage DFT 2x upsampler + short polyphase FIR for long high-precision filters.
+    twostage: Option<TwoStageDft>,
     /// Total input frames accepted since creation or last `clear()`.
     input_frames_total: u64,
     /// Total output frames emitted since creation or last `clear()`.
@@ -106,23 +109,35 @@ impl Resampler {
             return Err(Error::InvalidRate);
         }
 
-        let (filter, rational) = if quality_spec.precision <= 0.0 {
-            (SincFilterBank::quick(), None)
+        let (filter, rational, twostage) = if quality_spec.precision <= 0.0 {
+            (SincFilterBank::quick(), None, None)
         } else if let Some((num, den)) = exact_rational_ratio(input_rate, output_rate, 512) {
-            let fb = SincFilterBank::design_polyphase(
+            let ts = TwoStageDft::try_new(
                 quality_spec.attenuation_db(),
                 quality_spec.passband_end,
                 io_ratio,
-                den as usize,
+                num,
+                den,
+                num_channels,
             );
-            (fb, Some((num, den)))
+            let fb = if ts.is_some() {
+                SincFilterBank::quick()
+            } else {
+                SincFilterBank::design_polyphase(
+                    quality_spec.attenuation_db(),
+                    quality_spec.passband_end,
+                    io_ratio,
+                    den as usize,
+                )
+            };
+            (fb, Some((num, den)), ts)
         } else {
             let fb = SincFilterBank::design(
                 quality_spec.attenuation_db(),
                 quality_spec.passband_end,
                 io_ratio,
             );
-            (fb, None)
+            (fb, None, None)
         };
 
         let left_pad = filter.half_len - 1;
@@ -169,6 +184,7 @@ impl Resampler {
             rational,
             poly_center: left_pad,
             poly_phase: 0,
+            twostage,
             input_frames_total: 0,
             output_frames_total: 0,
             flushing: false,
@@ -193,6 +209,9 @@ impl Resampler {
         self.read_pos = left_pad as f64;
         self.poly_center = left_pad;
         self.poly_phase = 0;
+        if let Some(ts) = &mut self.twostage {
+            ts.clear();
+        }
         self.input_frames_total = 0;
         self.output_frames_total = 0;
         self.flushing = false;
@@ -247,6 +266,14 @@ impl Resampler {
         if !io_ratio.is_finite() || io_ratio <= 0.0 {
             return Err(Error::InvalidRate);
         }
+        if self.twostage.take().is_some() {
+            self.filter = SincFilterBank::design(
+                self.quality_spec.attenuation_db(),
+                self.quality_spec.passband_end,
+                io_ratio,
+            );
+            self.clear();
+        }
         if let Some((_, den)) = self.rational.take() {
             self.read_pos = self.poly_center as f64 + (self.poly_phase as f64 / den as f64);
         }
@@ -299,6 +326,25 @@ impl Resampler {
         } else {
             Vec::new()
         };
+        if let Some((num, den)) = self.rational {
+            let ts = TwoStageDft::try_new(
+                self.quality_spec.attenuation_db(),
+                self.quality_spec.passband_end,
+                self.io_ratio,
+                num,
+                den,
+                num_channels,
+            );
+            if ts.is_none() && self.twostage.is_some() {
+                self.filter = SincFilterBank::design_polyphase(
+                    self.quality_spec.attenuation_db(),
+                    self.quality_spec.passband_end,
+                    self.io_ratio,
+                    den as usize,
+                );
+            }
+            self.twostage = ts;
+        }
         self.out_scratch = (0..num_channels)
             .map(|_| vec![0.0_f64; DEFAULT_SCRATCH_FRAMES])
             .collect();
@@ -432,6 +478,8 @@ impl Resampler {
                 }
             }
 
+            let step_int = (step_num / den) as usize;
+            let step_frac = step_num % den;
             while odone < limit_out {
                 if !self.flushing {
                     if center + right_pad >= self.buf_len {
@@ -486,9 +534,12 @@ impl Resampler {
                     }
                     odone += 1;
 
-                    let next = phase + step_num;
-                    center += (next / den) as usize;
-                    phase = next % den;
+                    center += step_int;
+                    phase += step_frac;
+                    if phase >= den {
+                        phase -= den;
+                        center += 1;
+                    }
                 }
             }
             self.poly_center = center;
@@ -564,6 +615,39 @@ impl Resampler {
         odone
     }
 
+    fn process_twostage_output(&mut self, olen: usize) -> usize {
+        if olen == 0 {
+            return 0;
+        }
+        self.ensure_out_scratch(olen);
+        let limit_out = if let Some(target) = self.flush_target_out {
+            olen.min(target.saturating_sub(self.output_frames_total) as usize)
+        } else {
+            olen
+        };
+        let odone = if let Some(ts) = &mut self.twostage {
+            ts.generate(&mut self.out_scratch, limit_out, self.flushing)
+        } else {
+            0
+        };
+        self.output_frames_total += odone as u64;
+        odone
+    }
+
+    fn prepare_twostage_flush(&mut self) {
+        if !self.flushing {
+            self.flushing = true;
+            let total_expected = (self.input_frames_total as f64 / self.io_ratio).round() as u64;
+            self.flush_target_out = Some(total_expected.max(self.output_frames_total));
+        }
+        if !self.flush_padded {
+            if let Some(ts) = &mut self.twostage {
+                ts.flush_stage1();
+            }
+            self.flush_padded = true;
+        }
+    }
+
     /// Process interleaved byte buffers. Pass `ibuf = None` to flush remaining output.
     pub fn process_interleaved(
         &mut self,
@@ -572,6 +656,44 @@ impl Resampler {
         obuf: &mut [u8],
         olen: usize,
     ) -> ProcessResult {
+        if self.twostage.is_some() {
+            let mut idone = 0usize;
+            if let Some(src) = ibuf {
+                if ilen > 0 {
+                    self.ensure_in_capacity(ilen);
+                    read_interleaved(
+                        src,
+                        self.io_spec.itype,
+                        self.channels,
+                        ilen,
+                        &mut self.in_buf,
+                        0,
+                    );
+                    if let Some(ts) = &mut self.twostage {
+                        ts.push_input(&self.in_buf, 0, ilen);
+                    }
+                    self.input_frames_total += ilen as u64;
+                    idone = ilen;
+                }
+            } else {
+                self.prepare_twostage_flush();
+            }
+            let odone = self.process_twostage_output(olen);
+            if odone > 0 {
+                let clips = write_interleaved(
+                    &self.out_scratch,
+                    0,
+                    self.io_spec.otype,
+                    self.channels,
+                    odone,
+                    self.io_spec.scale,
+                    obuf,
+                );
+                self.num_clips += clips;
+            }
+            return ProcessResult { idone, odone };
+        }
+
         let mut idone = 0usize;
         if let Some(src) = ibuf {
             if ilen > 0 {
@@ -617,6 +739,36 @@ impl Resampler {
         obuf: &mut [&mut [u8]],
         olen: usize,
     ) -> ProcessResult {
+        if self.twostage.is_some() {
+            let mut idone = 0usize;
+            if let Some(src_planes) = ibuf {
+                if ilen > 0 {
+                    self.ensure_in_capacity(ilen);
+                    read_split(src_planes, self.io_spec.itype, ilen, &mut self.in_buf, 0);
+                    if let Some(ts) = &mut self.twostage {
+                        ts.push_input(&self.in_buf, 0, ilen);
+                    }
+                    self.input_frames_total += ilen as u64;
+                    idone = ilen;
+                }
+            } else {
+                self.prepare_twostage_flush();
+            }
+            let odone = self.process_twostage_output(olen);
+            if odone > 0 {
+                let clips = write_split(
+                    &self.out_scratch,
+                    0,
+                    self.io_spec.otype,
+                    odone,
+                    self.io_spec.scale,
+                    obuf,
+                );
+                self.num_clips += clips;
+            }
+            return ProcessResult { idone, odone };
+        }
+
         let mut idone = 0usize;
         if let Some(src_planes) = ibuf {
             if ilen > 0 {
@@ -655,6 +807,38 @@ impl Resampler {
     /// Convenience helper for processing `f32` interleaved slices directly.
     /// Uses the SIMD-friendly 8-way unrolled `f32` polyphase fast path for `LQ`/`MQ`/`HQ`.
     pub fn process_f32(&mut self, input: Option<&[f32]>, output: &mut [f32]) -> ProcessResult {
+        if self.twostage.is_some() {
+            let ilen = input.map_or(0, |s| s.len() / self.channels);
+            let olen = output.len() / self.channels;
+            let mut idone = 0usize;
+            if let Some(src) = input {
+                if ilen > 0 {
+                    self.ensure_in_capacity(ilen);
+                    for f in 0..ilen {
+                        let base = f * self.channels;
+                        for ch in 0..self.channels {
+                            self.in_buf[ch][f] = src[base + ch] as f64;
+                        }
+                    }
+                    if let Some(ts) = &mut self.twostage {
+                        ts.push_input(&self.in_buf, 0, ilen);
+                    }
+                    self.input_frames_total += ilen as u64;
+                    idone = ilen;
+                }
+            } else {
+                self.prepare_twostage_flush();
+            }
+            let odone = self.process_twostage_output(olen);
+            let scale = self.io_spec.scale;
+            for f in 0..odone {
+                let base = f * self.channels;
+                for ch in 0..self.channels {
+                    output[base + ch] = (self.out_scratch[ch][f] * scale) as f32;
+                }
+            }
+            return ProcessResult { idone, odone };
+        }
         if self.filter.has_f32 {
             if let Some((step_num, den)) = self.rational {
                 let ch_count = self.channels;
@@ -799,6 +983,38 @@ impl Resampler {
 
     /// Convenience helper for processing `f64` interleaved slices directly.
     pub fn process_f64(&mut self, input: Option<&[f64]>, output: &mut [f64]) -> ProcessResult {
+        if self.twostage.is_some() {
+            let ilen = input.map_or(0, |s| s.len() / self.channels);
+            let olen = output.len() / self.channels;
+            let mut idone = 0usize;
+            if let Some(src) = input {
+                if ilen > 0 {
+                    self.ensure_in_capacity(ilen);
+                    for f in 0..ilen {
+                        let base = f * self.channels;
+                        for ch in 0..self.channels {
+                            self.in_buf[ch][f] = src[base + ch];
+                        }
+                    }
+                    if let Some(ts) = &mut self.twostage {
+                        ts.push_input(&self.in_buf, 0, ilen);
+                    }
+                    self.input_frames_total += ilen as u64;
+                    idone = ilen;
+                }
+            } else {
+                self.prepare_twostage_flush();
+            }
+            let odone = self.process_twostage_output(olen);
+            let scale = self.io_spec.scale;
+            for f in 0..odone {
+                let base = f * self.channels;
+                for ch in 0..self.channels {
+                    output[base + ch] = self.out_scratch[ch][f] * scale;
+                }
+            }
+            return ProcessResult { idone, odone };
+        }
         let ilen = input.map_or(0, |s| s.len() / self.channels);
         let olen = output.len() / self.channels;
         let mut idone = 0usize;
